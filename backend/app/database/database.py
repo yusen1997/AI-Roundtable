@@ -1,0 +1,60 @@
+import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+
+DEFAULT_DATABASE_PATH = Path(__file__).resolve().parents[2] / "data" / "roundtable.db"
+
+
+def database_path() -> Path:
+    configured = os.getenv("AI_ROUNDTABLE_DB_PATH")
+    return Path(configured) if configured else DEFAULT_DATABASE_PATH
+
+
+def get_connection() -> sqlite3.Connection:
+    path = database_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path, timeout=30)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+def initialize_database() -> None:
+    with closing(get_connection()) as connection:
+        with connection:
+            connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                mode TEXT NOT NULL,
+                topic TEXT NOT NULL,
+                participants TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                speaker TEXT NOT NULL,
+                content TEXT NOT NULL,
+                message_type TEXT,
+                mentions TEXT,
+                round_number INTEGER,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_messages_session_id
+            ON messages(session_id, id);
+                """
+            )
+            columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(sessions)")
+            }
+            if "summary" not in columns:
+                connection.execute("ALTER TABLE sessions ADD COLUMN summary TEXT")

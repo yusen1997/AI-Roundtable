@@ -1,0 +1,136 @@
+<script setup>
+import { ref, watch } from "vue";
+import ChatWindow from "./ChatWindow.vue";
+import SessionHistory from "./SessionHistory.vue";
+
+const API_BASE_URL = "http://127.0.0.1:8000";
+const props = defineProps({
+  visible: { type: Boolean, default: false },
+  turns: { type: Array, required: true },
+  isRunning: { type: Boolean, default: false },
+  discussionId: { type: String, default: "" },
+  sessionId: { type: String, default: "" },
+  currentStatus: { type: Object, default: null },
+  expectedTurnCount: { type: Number, default: 0 },
+  models: { type: Array, default: () => [] },
+  moderatorName: { type: String, default: "" },
+});
+
+const showHistory = ref(false);
+const historyData = ref(null);
+const historyLoading = ref(false);
+const historyError = ref("");
+const showChat = ref(false);
+
+watch(
+  () => props.discussionId,
+  () => {
+    showHistory.value = false;
+    historyData.value = null;
+    historyError.value = "";
+    showChat.value = false;
+  },
+);
+
+async function loadHistory() {
+  historyError.value = "";
+  if (historyData.value || !props.discussionId) return;
+
+  historyLoading.value = true;
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/session/${props.discussionId}`);
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(text || `Request failed: ${response.status}`);
+    }
+    historyData.value = await response.json();
+  } catch (error) {
+    historyError.value = error instanceof Error
+      ? error.message
+      : "Failed to load session history.\n加载会话历史失败。";
+  } finally {
+    historyLoading.value = false;
+  }
+}
+
+async function viewHistory() {
+  showHistory.value = true;
+  showChat.value = false;
+  await loadHistory();
+}
+
+async function openChat() {
+  showChat.value = true;
+  showHistory.value = false;
+  await loadHistory();
+}
+
+function appendHistoryMessage(message) {
+  historyData.value?.messages.push(message);
+}
+
+function statusLabel(status) {
+  const labels = {
+    pending: "Pending\n等待中",
+    generating: "Generating\n生成中",
+    completed: "Completed\n已完成",
+    failed: "Failed\n失败",
+    timed_out: "Timed out\n已超时",
+  };
+  return labels[status] || status;
+}
+</script>
+
+<template>
+  <section v-if="visible" class="panel results">
+    <div class="results-heading">
+      <div>
+        <h2>Discussion<br /><span>讨论内容</span></h2>
+        <p v-if="sessionId" class="discussion-id">Session ID / 会话ID：{{ sessionId }}</p>
+        <p v-if="discussionId" class="discussion-id">Discussion ID / 讨论ID：{{ discussionId }}</p>
+      </div>
+      <span v-if="isRunning" class="live-badge">Live / 实时</span>
+    </div>
+
+    <div v-if="discussionId && !isRunning" class="history-actions">
+      <button type="button" @click="viewHistory">View History<br /><span>查看历史</span></button>
+      <button type="button" class="continue-button" @click="openChat">Continue Discussion<br /><span>继续讨论</span></button>
+    </div>
+
+    <p v-if="historyLoading" class="history-state">Loading session history...<br />正在加载会话历史……</p>
+    <p v-if="historyError" class="history-error">{{ historyError }}</p>
+    <SessionHistory v-if="showHistory && historyData" :session="historyData.session" :messages="historyData.messages" :models="models" />
+    <ChatWindow v-if="showChat && historyData" :session-id="discussionId" :session="historyData.session" :messages="historyData.messages" :models="models" @message-added="appendHistoryMessage" />
+
+    <div v-if="isRunning && currentStatus?.speaker" class="stream-status">
+      <span class="spinner" />
+      <span>Round {{ currentStatus.round_number }} / 第{{ currentStatus.round_number }}轮：<strong>{{ currentStatus.speaker }}</strong><br />Thinking... / 正在思考……</span>
+    </div>
+    <div v-else-if="isRunning && turns.length === 0" class="stream-status">
+      <span class="spinner" /><span>Starting discussion...<br />正在开始讨论……</span>
+    </div>
+
+    <article v-for="(turn, index) in turns" :key="`${turn.round_number}-${turn.speaker}-${index}`" class="turn" :class="{ 'summary-turn': turn.speaker === moderatorName }">
+      <div class="turn-header"><strong>{{ turn.speaker === moderatorName ? `${turn.speaker} · Moderator Summary / 主持人总结` : turn.speaker }}</strong><span>Round {{ turn.round_number }} / 第{{ turn.round_number }}轮 · {{ statusLabel(turn.status) }}</span></div>
+      <p v-if="turn.message">{{ turn.message.content }}</p>
+      <p v-else-if="turn.error" class="turn-error">{{ turn.error }}</p>
+    </article>
+
+    <p v-if="!isRunning && turns.length > 0" class="completed-message">
+      Discussion completed. Received {{ turns.length }} of {{ expectedTurnCount }} expected turns.<br />
+      讨论已完成，共收到{{ turns.length }}条回复，预期{{ expectedTurnCount }}条。
+    </p>
+  </section>
+</template>
+
+<style scoped>
+* { box-sizing: border-box; }
+.panel { max-width: 1200px; margin: 0 auto 24px; padding: 30px; background: #fff; border: 1px solid #dce1e8; border-radius: 16px; color: #172033; text-align: left; box-shadow: 0 8px 30px rgb(20 34 55 / 5%); }
+.results { display: grid; gap: 16px; }.results-heading { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; }.results-heading h2 { margin: 0 0 6px; line-height: 1.25; }.results-heading h2 span { color: #667085; font-size: .8em; }.discussion-id { margin: 0; color: #667085; font-size: 13px; word-break: break-all; }.live-badge { padding: 6px 11px; border-radius: 999px; background: #dcfce7; color: #166534; font-size: 12px; font-weight: 750; }
+.history-actions { display: flex; flex-wrap: wrap; gap: 10px; }.history-actions button { padding: 9px 14px; border: 1px solid #c7d3e5; border-radius: 9px; background: #fff; color: #1d4ed8; font: inherit; font-weight: 700; line-height: 1.25; cursor: pointer; }.history-actions button span { color: #667085; font-size: 12px; }.history-actions .continue-button { background: #f5f7fa; color: #475467; }.history-state, .history-error { margin: 0; padding: 11px 13px; border-radius: 8px; font-size: 13px; line-height: 1.55; }.history-state { background: #eff6ff; color: #1e40af; }.history-error { background: #fef2f2; color: #b42318; white-space: pre-line; }
+.stream-status { display: flex; gap: 10px; align-items: center; padding: 13px 14px; border: 1px solid #bfdbfe; border-radius: 9px; background: #eff6ff; color: #1e40af; }.spinner { width: 17px; height: 17px; flex: 0 0 auto; border: 2px solid #93c5fd; border-top-color: #2563eb; border-radius: 50%; animation: spin .8s linear infinite; }
+.turn { padding: 18px; border: 1px solid #dce1e8; border-radius: 11px; background: #fafafa; }.turn-header { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 12px; }.turn-header span { color: #667085; font-size: 13px; white-space: pre-line; text-align: right; }.turn p { margin: 0; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }.turn-error { color: #b42318; }.completed-message { color: #667085; font-size: 13px; text-align: center; line-height: 1.55; }
+.summary-turn { border-color: #b9a7e8; background: #faf7ff; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 650px) { .panel { padding: 20px 16px; }.turn-header { flex-direction: column; gap: 6px; }.turn-header span { text-align: left; } }
+</style>

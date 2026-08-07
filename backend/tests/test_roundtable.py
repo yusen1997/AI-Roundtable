@@ -1,0 +1,1095 @@
+import io
+import unittest
+import json
+import os
+import tempfile
+from contextlib import redirect_stdout
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from app.models.chat import ChatMessage, ParticipantConfig, RoundtableRequest
+from app.models.open_conversation import ChatMessage as OpenChatMessage
+from app.models.open_conversation import ChatSession
+from app.models.session import Session, SessionMessage
+from app.models.persona import PersonaConfig
+from app.personas.templates import PERSONA_TEMPLATES, build_persona_prompt
+from app.database.session_memory import (
+    create_session,
+    get_messages,
+    get_session,
+    save_message,
+)
+from app.api.sessions import (
+    ContinueSessionRequest,
+    continue_session,
+    get_session_by_id,
+)
+from app.api.roundtable import run_roundtable, stream_roundtable
+from app.api.chatroom import (
+    ChatRoomMessageRequest,
+    CreateChatRoomRequest,
+    create_chatroom,
+    send_chatroom_message,
+    stream_chatroom_message,
+)
+from app.api.models import get_models
+from app.orchestrator.roundtable import RoundtableOrchestrator
+from app.providers.fake import FakeProvider
+from app.providers.factory import create_provider
+from app.providers.openai_compatible import (
+    MAX_OUTPUT_TOKENS,
+    TOKEN_LIMITS,
+    OpenAICompatibleProvider,
+)
+from app.providers.capabilities import get_model_capabilities
+from app.utils.mention import parse_mentions
+from app.database.database import initialize_database
+from app.services.context_builder import build_context, estimate_context_tokens
+
+
+class FakeCompletions:
+    def __init__(self, responses=None) -> None:
+        self.responses = responses or [("Complete answer.", "stop")]
+        self.calls: list[dict] = []
+
+    async def create(self, **kwargs):
+        self.calls.append(kwargs)
+        index = min(len(self.calls) - 1, len(self.responses) - 1)
+        content, finish_reason = self.responses[index]
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=content),
+                    finish_reason=finish_reason,
+                )
+            ],
+            usage=SimpleNamespace(
+                prompt_tokens=100,
+                completion_tokens=50,
+                total_tokens=150,
+            ),
+        )
+
+
+class ContextAwareProvider:
+    name = "DeepSeek"
+
+    def __init__(self):
+        self.received_messages = []
+
+    async def generate(self, messages, discussion_style="meeting"):
+        self.received_messages = messages
+        previous_ai_messages = [
+            message.content
+            for message in messages
+            if message.role == "assistant"
+        ]
+        return ChatMessage(
+            role="assistant",
+            speaker=self.name,
+            content=(
+                "I reconsidered the previous conclusion using "
+                f"{len(previous_ai_messages)} earlier AI responses."
+            ),
+        )
+
+
+class RecordingProvider:
+    def __init__(self, name, moderator=False):
+        self.name = name
+        self.moderator = moderator
+        self.received_contexts = []
+
+    async def generate(self, messages, discussion_style="meeting"):
+        self.received_contexts.append([message.model_copy() for message in messages])
+        round_index = len(self.received_contexts)
+        content = (
+            f"SUMMARY-{round_index}"
+            if self.moderator
+            else f"RAW-{self.name}-ROUND-{round_index}"
+        )
+        return ChatMessage(role="assistant", speaker=self.name, content=content)
+
+
+class RoundtableTests(unittest.IsolatedAsyncioTestCase):
+    def test_only_one_moderator_is_allowed(self):
+        with self.assertRaises(ValueError):
+            RoundtableRequest(
+                topic="Invalid moderators",
+                participants=[
+                    {"model": "deepseek", "persona_type": "moderator"},
+                    {"model": "qwen", "persona_type": "moderator"},
+                ],
+            )
+
+    def test_any_registered_model_can_become_moderator(self):
+        environment = {
+            "DEEPSEEK_API_KEY": "test",
+            "MOONSHOT_API_KEY": "test",
+            "QWEN_API_KEY": "test",
+        }
+        with patch.dict(os.environ, environment):
+            for model in ("deepseek", "kimi", "qwen"):
+                provider = create_provider(ParticipantConfig(
+                    model=model,
+                    persona_type="moderator",
+                ))
+                self.assertEqual(provider.persona_type, "moderator")
+                self.assertIn(
+                    PERSONA_TEMPLATES["moderator"],
+                    provider.system_prompt,
+                )
+
+    async def test_moderator_runs_last_and_rolling_summary_replaces_raw_history(self):
+        first = RecordingProvider("DeepSeek")
+        second = RecordingProvider("Kimi")
+        moderator = RecordingProvider("Qwen", moderator=True)
+        session = Session(
+            id="rolling-summary-session",
+            mode="structured",
+            title="Rolling summary topic",
+        )
+        orchestrator = RoundtableOrchestrator(
+            providers=[first, second],
+            moderator_provider=moderator,
+            session=session,
+            turn_timeout_seconds=1,
+        )
+
+        turns = await orchestrator.run("Rolling summary topic", rounds=2)
+
+        self.assertEqual(
+            [(turn.round_number, turn.speaker) for turn in turns],
+            [
+                (1, "DeepSeek"), (1, "Kimi"), (1, "Qwen"),
+                (2, "DeepSeek"), (2, "Kimi"), (2, "Qwen"),
+            ],
+        )
+        second_round_context = "\n".join(
+            message.content for message in first.received_contexts[1]
+        )
+        self.assertIn("SUMMARY-1", second_round_context)
+        self.assertNotIn("RAW-DeepSeek-ROUND-1", second_round_context)
+        self.assertNotIn("RAW-Kimi-ROUND-1", second_round_context)
+        self.assertEqual(session.summary, "SUMMARY-2")
+
+    async def test_moderator_summary_and_complete_history_are_persisted(self):
+        request = RoundtableRequest(
+            topic="Persist moderator history",
+            rounds=2,
+            participants=[
+                {"model": "deepseek"},
+                {"model": "kimi"},
+                {"model": "qwen", "persona_type": "moderator"},
+            ],
+        )
+        with patch(
+            "app.api.roundtable.create_provider",
+            side_effect=lambda participant: RecordingProvider(
+                self.fake_provider_for(participant).name,
+                moderator=participant.persona_type == "moderator",
+            ),
+        ):
+            response = await run_roundtable(request)
+
+        stored = await get_session_by_id(response.discussion_id)
+        messages = stored["messages"]
+        self.assertEqual(len(messages), 7)
+        self.assertEqual(
+            [message.message_type for message in messages[1:]],
+            ["discussion", "discussion", "summary"] * 2,
+        )
+        self.assertEqual(stored["session"].summary, "SUMMARY-2")
+
+    def test_context_builder_keeps_summary_and_latest_messages_under_limit(self):
+        session = Session(
+            id="bounded-context",
+            mode="structured",
+            title="Bounded context",
+            summary="LATEST SUMMARY",
+        )
+        messages = [
+            ChatMessage(role="assistant", speaker=f"AI-{index}", content="x" * 4000)
+            for index in range(10)
+        ]
+        context = build_context(session, messages, max_chars=6000)
+
+        self.assertIn("LATEST SUMMARY", "\n".join(item.content for item in context))
+        self.assertLessEqual(estimate_context_tokens(context), 1600)
+    @classmethod
+    def setUpClass(cls):
+        cls.database_directory = tempfile.TemporaryDirectory()
+        cls.previous_database_path = os.environ.get("AI_ROUNDTABLE_DB_PATH")
+        os.environ["AI_ROUNDTABLE_DB_PATH"] = os.path.join(
+            cls.database_directory.name,
+            "tests.db",
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.previous_database_path is None:
+            os.environ.pop("AI_ROUNDTABLE_DB_PATH", None)
+        else:
+            os.environ["AI_ROUNDTABLE_DB_PATH"] = cls.previous_database_path
+        cls.database_directory.cleanup()
+
+    def test_persona_config_loads_reusable_identity(self):
+        persona = PersonaConfig.model_validate({
+            "name": "DeepSeek",
+            "model": "deepseek",
+            "role": "Technical Architect",
+            "personality": "Practical and engineering focused",
+            "system_prompt": "Analyze technical feasibility.",
+            "description": "Architecture specialist",
+        })
+
+        self.assertEqual(persona.role, "Technical Architect")
+        self.assertEqual(persona.model, "deepseek")
+
+    def test_participant_without_persona_uses_compatible_defaults(self):
+        participant = ParticipantConfig(model="deepseek")
+        persona = participant.resolved_persona("DeepSeek")
+
+        self.assertEqual(persona.name, "DeepSeek")
+        self.assertEqual(persona.role, "AI Participant")
+        self.assertEqual(persona.personality, "General AI assistant")
+
+    def test_predefined_persona_and_custom_instruction_are_passed_to_provider(self):
+        participant = ParticipantConfig(
+            model="deepseek",
+            persona_type="debater",
+            custom_instruction="Focus on production risks.",
+        )
+        provider = create_provider(participant)
+
+        self.assertEqual(provider.name, "DeepSeek")
+        self.assertIn(PERSONA_TEMPLATES["debater"], provider.system_prompt)
+        self.assertIn("Focus on production risks.", provider.system_prompt)
+        self.assertIn("Plan your conclusion first.", provider.system_prompt)
+
+    def test_persona_prompts_are_concise_and_legacy_participant_maps_to_analyst(self):
+        legacy = ParticipantConfig.model_validate({
+            "model": "deepseek",
+            "persona_type": "participant",
+        })
+        self.assertEqual(legacy.persona_type, "analyst")
+
+        for persona_type in PERSONA_TEMPLATES:
+            prompt = build_persona_prompt("DeepSeek", persona_type)
+            # Conservative word-based guard; these prompts are well below 120 tokens.
+            self.assertLessEqual(len(prompt.split()), 90)
+            self.assertIn("Finish your main viewpoint before details.", prompt)
+
+    def test_mention_parser_extracts_kimi_and_cleans_text(self):
+        result = parse_mentions("@Kimi hello")
+
+        self.assertEqual(result["mentions"], ["kimi"])
+        self.assertEqual(result["clean_text"], "hello")
+
+    def test_sqlite_session_persists_across_new_connections(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "persistence.db")
+            with patch.dict(os.environ, {"AI_ROUNDTABLE_DB_PATH": path}):
+                session = create_session(Session(
+                    id="persistent-session",
+                    mode="open_chat",
+                    title="Persistent conversation",
+                    participants=[{"model": "deepseek"}],
+                ))
+                save_message(SessionMessage(
+                    session_id=session.id,
+                    speaker="user",
+                    role="user",
+                    content="Keep this after restart",
+                    message_type="chat",
+                ))
+                initialize_database()
+
+                restored = get_session(session.id)
+                restored_messages = get_messages(session.id)
+
+            self.assertEqual(restored.title, "Persistent conversation")
+            self.assertEqual(restored_messages[0].content, "Keep this after restart")
+
+    def test_mention_parser_ignores_unknown_models(self):
+        result = parse_mentions("@Unknown hello")
+
+        self.assertEqual(result["mentions"], [])
+        self.assertEqual(result["clean_text"], "@Unknown hello")
+
+    @staticmethod
+    def fake_provider_for(participant):
+        display_name = {
+            "deepseek": "DeepSeek",
+            "kimi": "Kimi",
+            "doubao": "Doubao",
+            "qwen": "Qwen",
+        }[participant.model]
+        return FakeProvider(
+            name=display_name,
+            role="participant",
+            personality="balanced",
+            system_prompt=participant.system_prompt or "Discuss clearly.",
+            delay_seconds=0,
+        )
+
+    def make_openai_provider(
+        self,
+        system_prompt: str,
+        responses=None,
+        *,
+        name="DeepSeek",
+        model="deepseek",
+        temperature=0.7,
+    ):
+        provider = object.__new__(OpenAICompatibleProvider)
+        provider.name = name
+        provider.system_prompt = system_prompt
+        provider.model = model
+        provider.temperature = temperature
+        completions = FakeCompletions(responses)
+        provider.client = SimpleNamespace(
+            chat=SimpleNamespace(completions=completions)
+        )
+        return provider, completions
+
+    async def test_normal_requests_use_default_budget_and_persona(self):
+        custom_prompt = (
+            "Always identify the main technical risk.\n"
+            "始终识别最重要的技术风险。"
+        )
+        provider, completions = self.make_openai_provider(custom_prompt)
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            reply = await provider.generate(
+                [ChatMessage(role="user", content="Test topic")],
+                discussion_style="debate",
+            )
+
+        self.assertEqual(MAX_OUTPUT_TOKENS, 2500)
+        self.assertEqual(completions.calls[0]["max_tokens"], 1500)
+        self.assertIn(custom_prompt, completions.calls[0]["messages"][0]["content"])
+        self.assertIn("Discussion mode: DEBATE", completions.calls[0]["messages"][0]["content"])
+        self.assertIn("1500 tokens", completions.calls[0]["messages"][1]["content"])
+        self.assertEqual(reply.speaker, "DeepSeek")
+        self.assertTrue(reply.content.strip())
+        self.assertIn("Finish Reason: stop", output.getvalue())
+
+    def test_system_prompt_requires_latest_user_language_and_final_only_output(self):
+        for name, model in (("DeepSeek", "deepseek-chat"), ("Kimi", "kimi-k3")):
+            provider, _ = self.make_openai_provider(
+                "Discuss clearly.", name=name, model=model,
+            )
+            api_messages = provider._build_messages([
+                ChatMessage(role="user", content="AI会不会取代程序员？"),
+            ])
+            system_prompt = api_messages[0]["content"]
+
+            self.assertIn("answer entirely in Chinese", system_prompt)
+            self.assertIn("never expose internal analysis", system_prompt)
+            self.assertIn("Keep your response focused", system_prompt)
+
+    async def test_response_length_presets_and_budget_instructions(self):
+        expected = {
+            "short": 500,
+            "normal": 1500,
+            "detailed": 2500,
+        }
+        self.assertEqual(TOKEN_LIMITS, expected)
+
+        for response_length, max_tokens in expected.items():
+            provider, completions = self.make_openai_provider("Discuss clearly.")
+            provider.response_length = response_length
+            await provider.generate([
+                ChatMessage(role="user", content="Test response budget"),
+            ])
+
+            call = completions.calls[0]
+            self.assertEqual(call["max_tokens"], max_tokens)
+            self.assertEqual(call["messages"][1]["role"], "system")
+            self.assertIn(
+                f"budget of {max_tokens} tokens",
+                call["messages"][1]["content"],
+            )
+
+    async def test_internal_planning_output_is_rewritten_once(self):
+        provider, completions = self.make_openai_provider(
+            "Discuss clearly.",
+            responses=[
+                ("My role is analyst. Let me think. Draft: answer", "stop"),
+                ("程序员的工作会改变，但不会被整体取代。", "stop"),
+            ],
+            name="Kimi",
+            model="kimi-k3",
+        )
+
+        reply = await provider.generate([
+            ChatMessage(role="user", content="AI会不会取代程序员？"),
+        ])
+
+        self.assertEqual(len(completions.calls), 2)
+        self.assertEqual(reply.content, "程序员的工作会改变，但不会被整体取代。")
+        rewrite_messages = completions.calls[1]["messages"]
+        self.assertIn("contained internal planning", rewrite_messages[-1]["content"])
+        self.assertEqual(rewrite_messages[-2]["role"], "assistant")
+
+    async def test_kimi_temperature_point_seven_is_fixed_to_one(self):
+        provider, completions = self.make_openai_provider(
+            "Discuss clearly.",
+            name="Kimi",
+            model="kimi-k2",
+            temperature=0.7,
+        )
+        output = io.StringIO()
+
+        with redirect_stdout(output):
+            await provider.generate(
+                [ChatMessage(role="user", content="Test topic")]
+            )
+
+        self.assertEqual(completions.calls[0]["temperature"], 1.0)
+        self.assertIn("Model: kimi-k2", output.getvalue())
+        self.assertIn("Requested temperature: 0.7", output.getvalue())
+        self.assertIn("Effective temperature: 1.0", output.getvalue())
+
+    async def test_kimi_temperature_one_point_five_is_fixed_to_one(self):
+        provider, completions = self.make_openai_provider(
+            "Discuss clearly.",
+            name="Kimi",
+            model="moonshot-v1-32k",
+            temperature=1.5,
+        )
+
+        await provider.generate(
+            [ChatMessage(role="user", content="Test topic")]
+        )
+
+        self.assertEqual(completions.calls[0]["temperature"], 1.0)
+
+    async def test_deepseek_keeps_requested_temperature(self):
+        provider, completions = self.make_openai_provider(
+            "Discuss clearly.",
+            name="DeepSeek",
+            model="deepseek-chat",
+            temperature=0.7,
+        )
+
+        await provider.generate(
+            [ChatMessage(role="user", content="Test topic")]
+        )
+
+        self.assertEqual(completions.calls[0]["temperature"], 0.7)
+
+    async def test_kimi_point_three_is_adapted_to_one(self):
+        provider, completions = self.make_openai_provider(
+            "Discuss clearly.",
+            name="Kimi",
+            model="kimi-k2",
+            temperature=0.3,
+        )
+        await provider.generate([ChatMessage(role="user", content="Test topic")])
+        self.assertEqual(completions.calls[0]["temperature"], 1.0)
+
+    async def test_deepseek_point_three_remains_variable(self):
+        provider, completions = self.make_openai_provider(
+            "Discuss clearly.",
+            name="DeepSeek",
+            model="deepseek-chat",
+            temperature=0.3,
+        )
+        await provider.generate([ChatMessage(role="user", content="Test topic")])
+        self.assertEqual(completions.calls[0]["temperature"], 0.3)
+
+    async def test_retry_reuses_adapted_temperature(self):
+        provider, completions = self.make_openai_provider(
+            "Discuss clearly.",
+            responses=[("", "stop"), ("Recovered answer.", "stop")],
+            name="Kimi",
+            model="moonshot-v1-8k",
+            temperature=0.3,
+        )
+
+        await provider.generate(
+            [ChatMessage(role="user", content="Test topic")]
+        )
+
+        self.assertEqual(
+            [call["temperature"] for call in completions.calls],
+            [1.0, 1.0],
+        )
+
+    def test_kimi_chat_history_uses_provider_identity_formatting(self):
+        provider, _ = self.make_openai_provider(
+            "Discuss clearly.",
+            name="Kimi",
+            model="moonshot-v1-8k",
+        )
+        history = [
+            ChatMessage(role="user", speaker="user", content="Initial question"),
+            ChatMessage(role="assistant", speaker="DeepSeek", content="DeepSeek answer"),
+            ChatMessage(role="assistant", speaker="Kimi", content="Kimi's earlier answer"),
+        ]
+
+        api_messages = provider._build_messages(history, "meeting")
+
+        self.assertEqual(api_messages[2]["role"], "user")
+        self.assertEqual(api_messages[3]["role"], "user")
+        self.assertEqual(api_messages[3]["content"], "DeepSeek said:\n\nDeepSeek answer")
+        self.assertEqual(api_messages[4]["role"], "assistant")
+        self.assertEqual(api_messages[4]["content"], "Kimi's earlier answer")
+
+    def test_capability_registry_matches_model_families(self):
+        self.assertEqual(
+            get_model_capabilities("kimi-k2")["temperature"]["value"],
+            1.0,
+        )
+        self.assertEqual(
+            get_model_capabilities("moonshot-v1-32k")["temperature"]["mode"],
+            "fixed",
+        )
+        self.assertEqual(
+            get_model_capabilities("deepseek-chat")["temperature"]["mode"],
+            "variable",
+        )
+
+    async def test_models_endpoint_returns_capability_metadata(self):
+        models = await get_models()
+        by_id = {model["id"]: model for model in models}
+
+        self.assertEqual(
+            by_id["deepseek"]["capabilities"]["temperature"],
+            {"mode": "variable", "default": 0.7, "min": 0.0, "max": 1.5},
+        )
+        self.assertEqual(
+            by_id["kimi"]["capabilities"]["temperature"],
+            {"mode": "fixed", "value": 1.0},
+        )
+        self.assertEqual(by_id["deepseek"]["provider"], "openai-compatible")
+        self.assertTrue(by_id["deepseek"]["enabled"])
+        self.assertNotIn("connection", by_id["deepseek"])
+
+    async def test_doubao_appears_in_models_endpoint(self):
+        models = await get_models()
+        doubao = next(model for model in models if model["id"] == "doubao")
+
+        self.assertEqual(doubao["name"], "Doubao")
+        self.assertEqual(doubao["provider"], "volcano")
+        self.assertTrue(doubao["enabled"])
+        self.assertEqual(
+            doubao["capabilities"]["temperature"]["max"],
+            1.0,
+        )
+
+    async def test_qwen_appears_in_models_endpoint(self):
+        models = await get_models()
+        qwen = next(model for model in models if model["id"] == "qwen")
+
+        self.assertEqual(qwen["name"], "Qwen")
+        self.assertEqual(qwen["provider"], "aliyun")
+        self.assertTrue(qwen["enabled"])
+        self.assertEqual(qwen["capabilities"]["temperature"]["max"], 2.0)
+
+    def test_qwen_provider_initializes_from_environment(self):
+        output = io.StringIO()
+        with patch.dict(os.environ, {
+            "QWEN_API_KEY": "test-key",
+            "QWEN_BASE_URL": "https://qwen.example/compatible-mode/v1",
+            "QWEN_MODEL": "qwen-plus-test",
+        }):
+            with redirect_stdout(output):
+                provider = create_provider(ParticipantConfig(model="qwen"))
+
+        self.assertIsInstance(provider, OpenAICompatibleProvider)
+        self.assertEqual(provider.name, "Qwen")
+        self.assertEqual(provider.model, "qwen-plus-test")
+        self.assertTrue(
+            str(provider.client.base_url).startswith(
+                "https://qwen.example/compatible-mode/v1"
+            )
+        )
+        self.assertIn(PERSONA_TEMPLATES["analyst"], provider.system_prompt)
+        self.assertIn("Qwen API key exists: True", output.getvalue())
+        self.assertNotIn("test-key", output.getvalue())
+
+    def test_qwen_credentials_are_passed_to_openai_compatible_provider(self):
+        with patch.dict(os.environ, {
+            "QWEN_API_KEY": "qwen-secret-test-value",
+            "QWEN_BASE_URL": "https://qwen.example/compatible-mode/v1",
+            "QWEN_MODEL": "qwen-plus-test",
+        }), patch(
+            "app.providers.factory.OpenAICompatibleProvider"
+        ) as provider_class:
+            create_provider(ParticipantConfig(model="qwen"))
+
+        kwargs = provider_class.call_args.kwargs
+        self.assertEqual(kwargs["api_key"], "qwen-secret-test-value")
+        self.assertEqual(
+            kwargs["base_url"],
+            "https://qwen.example/compatible-mode/v1",
+        )
+        self.assertEqual(kwargs["model"], "qwen-plus-test")
+
+    async def test_qwen_temperature_and_openai_compatible_call(self):
+        provider, completions = self.make_openai_provider(
+            "Discuss clearly.",
+            name="Qwen",
+            model="qwen-plus",
+            temperature=0.7,
+        )
+        reply = await provider.generate([
+            ChatMessage(role="user", content="请补充事实背景。"),
+        ])
+
+        self.assertEqual(reply.speaker, "Qwen")
+        self.assertEqual(completions.calls[0]["model"], "qwen-plus")
+        self.assertEqual(completions.calls[0]["temperature"], 0.7)
+
+    async def test_qwen_participates_in_roundtable_and_open_conversation(self):
+        request = RoundtableRequest(
+            topic="Qwen integration discussion",
+            rounds=1,
+            participants=[{"model": "qwen"}],
+        )
+        with patch(
+            "app.api.roundtable.create_provider",
+            side_effect=self.fake_provider_for,
+        ):
+            roundtable = await run_roundtable(request)
+
+        chatroom = await create_chatroom(CreateChatRoomRequest(
+            participants=[{"model": "qwen"}],
+        ))
+        with patch(
+            "app.orchestrator.chatroom.create_provider",
+            side_effect=self.fake_provider_for,
+        ):
+            chat = await send_chatroom_message(
+                chatroom["session_id"],
+                ChatRoomMessageRequest(message="Add another perspective"),
+            )
+
+        self.assertEqual(roundtable.turns[0].speaker, "Qwen")
+        self.assertEqual(chat.messages[0].speaker, "Qwen")
+
+    def test_doubao_provider_initializes_from_environment(self):
+        with patch.dict(os.environ, {
+            "DOUBAO_API_KEY": "test-key",
+            "DOUBAO_BASE_URL": "https://ark.example/api/v3",
+            "DOUBAO_MODEL": "ep-test-doubao",
+        }):
+            provider = create_provider(ParticipantConfig(model="doubao"))
+
+        self.assertIsInstance(provider, OpenAICompatibleProvider)
+        self.assertEqual(provider.name, "Doubao")
+        self.assertEqual(provider.model, "ep-test-doubao")
+        self.assertIn(PERSONA_TEMPLATES["analyst"], provider.system_prompt)
+
+    async def test_doubao_temperature_remains_variable(self):
+        provider, completions = self.make_openai_provider(
+            "Discuss clearly.",
+            name="Doubao",
+            model="ep-20260805174546-6m888",
+            temperature=0.7,
+        )
+        await provider.generate([ChatMessage(role="user", content="测试豆包")])
+
+        self.assertEqual(completions.calls[0]["temperature"], 0.7)
+
+    async def test_openai_compatible_provider_calls_doubao_endpoint_model(self):
+        with patch.dict(os.environ, {
+            "DOUBAO_API_KEY": "test-key",
+            "DOUBAO_BASE_URL": "https://ark.cn-beijing.volces.com/api/v3",
+            "DOUBAO_MODEL": "ep-20260805174546-6m888",
+        }):
+            provider = create_provider(ParticipantConfig(model="doubao"))
+        completions = FakeCompletions([("豆包回复。", "stop")])
+        provider.client = SimpleNamespace(
+            chat=SimpleNamespace(completions=completions)
+        )
+
+        reply = await provider.generate([
+            ChatMessage(role="user", content="请分析这个问题。"),
+        ])
+
+        self.assertEqual(reply.speaker, "Doubao")
+        self.assertEqual(reply.content, "豆包回复。")
+        self.assertEqual(
+            completions.calls[0]["model"],
+            "ep-20260805174546-6m888",
+        )
+
+    async def test_two_models_complete_two_rounds_in_order(self):
+        providers = [
+            FakeProvider(
+                name="DeepSeek",
+                role="participant",
+                personality="balanced",
+                system_prompt="Discuss clearly.",
+                delay_seconds=0,
+            ),
+            FakeProvider(
+                name="Kimi",
+                role="participant",
+                personality="balanced",
+                system_prompt="Discuss clearly.",
+                delay_seconds=0,
+            ),
+        ]
+        orchestrator = RoundtableOrchestrator(
+            providers=providers,
+            discussion_style="meeting",
+            turn_timeout_seconds=1,
+        )
+
+        turns = await orchestrator.run(topic="Test topic", rounds=2)
+
+        self.assertEqual(
+            [(turn.round_number, turn.speaker) for turn in turns],
+            [(1, "DeepSeek"), (1, "Kimi"), (2, "DeepSeek"), (2, "Kimi")],
+        )
+        self.assertTrue(all(turn.status == "completed" for turn in turns))
+        self.assertTrue(all(turn.message and turn.message.content.strip() for turn in turns))
+
+    async def test_empty_content_is_retried_automatically(self):
+        provider, completions = self.make_openai_provider(
+            "Discuss clearly.",
+            responses=[("", "stop"), ("Recovered answer.", "stop")],
+        )
+
+        reply = await provider.generate(
+            [ChatMessage(role="user", content="Test topic")]
+        )
+
+        self.assertEqual(len(completions.calls), 2)
+        self.assertEqual(reply.content, "Recovered answer.")
+
+    async def test_length_finish_reason_returns_completed_content_with_marker(self):
+        provider, _ = self.make_openai_provider(
+            "Discuss clearly.",
+            responses=[("Partial but useful answer.", "length")],
+        )
+
+        reply = await provider.generate(
+            [ChatMessage(role="user", content="Test topic")]
+        )
+
+        self.assertIn("Partial but useful answer.", reply.content)
+        self.assertIn(
+            "[Response truncated because maximum length reached]",
+            reply.content,
+        )
+
+    def test_response_length_defaults_to_normal_and_accepts_presets(self):
+        default_request = RoundtableRequest.model_validate({
+            "topic": "Test topic",
+            "participants": [{"model": "deepseek"}],
+        })
+        request = RoundtableRequest.model_validate(
+            {
+                "topic": "Test topic",
+                "response_length": "short",
+                "participants": [{"model": "deepseek"}],
+            }
+        )
+
+        self.assertEqual(default_request.response_length, "normal")
+        self.assertEqual(request.response_length, "short")
+
+    def test_model_name_is_always_provider_identity(self):
+        participant = ParticipantConfig.model_validate(
+            {
+                "model": "deepseek",
+                "name": "Custom name from an old client",
+                "temperature": 0.7,
+            }
+        )
+        provider = create_provider(participant)
+
+        self.assertEqual(provider.name, "DeepSeek")
+
+    def test_open_conversation_models_are_separate(self):
+        session = ChatSession(
+            id="session-1",
+            title="Long-running group chat",
+            participants=[{"model": "deepseek"}, {"model": "kimi"}],
+        )
+        message = OpenChatMessage(
+            id="message-1",
+            session_id=session.id,
+            speaker="DeepSeek",
+            content="Hello from the future chat model.",
+        )
+
+        self.assertEqual(message.session_id, session.id)
+        self.assertEqual(len(session.participants), 2)
+
+    async def test_common_session_can_store_and_retrieve_messages(self):
+        session = create_session(
+            Session(
+                id="common-session-1",
+                mode="structured",
+                title="Architecture review",
+                participants=[
+                    {"model": "deepseek", "temperature": 0.7},
+                    {"model": "kimi", "temperature": 0.7},
+                ],
+            )
+        )
+        message = save_message(
+            SessionMessage(
+                session_id=session.id,
+                speaker="DeepSeek",
+                role="assistant",
+                content="The architecture is viable.",
+            )
+        )
+
+        self.assertEqual(get_session(session.id), session)
+        self.assertEqual(get_messages(session.id), [message])
+
+        payload = await get_session_by_id(session.id)
+        self.assertEqual(payload["session"].id, session.id)
+        self.assertEqual(payload["messages"][0].content, message.content)
+
+    async def test_run_endpoint_persists_topic_and_all_ai_turns(self):
+        request = RoundtableRequest(
+            topic="Should this architecture use event sourcing?",
+            rounds=2,
+            participants=[
+                {"model": "deepseek", "temperature": 0.7},
+                {"model": "kimi", "temperature": 0.7},
+            ],
+        )
+
+        with patch(
+            "app.api.roundtable.create_provider",
+            side_effect=self.fake_provider_for,
+        ):
+            response = await run_roundtable(request)
+
+        payload = await get_session_by_id(response.discussion_id)
+        messages = payload["messages"]
+
+        self.assertEqual(payload["session"].mode, "structured")
+        self.assertEqual(messages[0].role, "user")
+        self.assertEqual(messages[0].content, request.topic)
+        self.assertEqual(messages[0].round_number, 0)
+        self.assertEqual(messages[0].message_type, "discussion")
+        self.assertEqual(
+            [(message.round_number, message.speaker) for message in messages[1:]],
+            [(1, "DeepSeek"), (1, "Kimi"), (2, "DeepSeek"), (2, "Kimi")],
+        )
+        self.assertTrue(all(message.content.strip() for message in messages))
+        self.assertTrue(
+            all(message.message_type == "discussion" for message in messages)
+        )
+
+    async def test_stream_endpoint_persists_completed_turns(self):
+        request = RoundtableRequest(
+            topic="Stream persistence test",
+            rounds=1,
+            participants=[
+                {"model": "deepseek"},
+                {"model": "kimi"},
+            ],
+        )
+
+        with patch(
+            "app.api.roundtable.create_provider",
+            side_effect=self.fake_provider_for,
+        ):
+            response = await stream_roundtable(request)
+            raw_chunks = []
+            async for chunk in response.body_iterator:
+                raw_chunks.append(
+                    chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
+                )
+
+        events = [
+            json.loads(line)
+            for line in "".join(raw_chunks).splitlines()
+            if line.strip()
+        ]
+        session_id = events[-1]["discussion_id"]
+        payload = await get_session_by_id(session_id)
+
+        self.assertEqual(
+            [(message.round_number, message.speaker) for message in payload["messages"]],
+            [(0, "user"), (1, "DeepSeek"), (1, "Kimi")],
+        )
+
+    async def test_continue_session_uses_history_and_persists_both_messages(self):
+        request = RoundtableRequest(
+            topic="Original architecture decision",
+            rounds=1,
+            participants=[
+                {"model": "deepseek"},
+                {"model": "kimi"},
+            ],
+        )
+        with patch(
+            "app.api.roundtable.create_provider",
+            side_effect=self.fake_provider_for,
+        ):
+            roundtable_response = await run_roundtable(request)
+
+        session_id = roundtable_response.discussion_id
+        messages_before = get_messages(session_id)
+        provider = ContextAwareProvider()
+        continuation_text = "Please reconsider your previous conclusion."
+
+        with patch(
+            "app.api.sessions.create_provider",
+            return_value=provider,
+        ):
+            response = await continue_session(
+                session_id,
+                ContinueSessionRequest(message=continuation_text),
+            )
+
+        messages_after = (await get_session_by_id(session_id))["messages"]
+
+        self.assertEqual(response["session_id"], session_id)
+        self.assertEqual(len(messages_after), len(messages_before) + 2)
+        self.assertEqual(messages_after[-2].speaker, "user")
+        self.assertEqual(messages_after[-2].content, continuation_text)
+        self.assertIsNone(messages_after[-2].round_number)
+        self.assertEqual(messages_after[-1].speaker, "DeepSeek")
+        self.assertIn("previous conclusion", messages_after[-1].content)
+        self.assertIsNone(messages_after[-1].round_number)
+        self.assertEqual(provider.received_messages[-1].content, continuation_text)
+        self.assertTrue(
+            any(
+                message.role == "assistant"
+                for message in provider.received_messages[:-1]
+            )
+        )
+
+    async def test_open_chat_session_collects_all_ai_responses(self):
+        create_response = await create_chatroom(
+            CreateChatRoomRequest(
+                participants=[
+                    {"model": "deepseek", "temperature": 0.7},
+                    {"model": "kimi", "temperature": 0.7},
+                ]
+            )
+        )
+        session_id = create_response["session_id"]
+
+        with patch(
+            "app.orchestrator.chatroom.create_provider",
+            side_effect=self.fake_provider_for,
+        ):
+            response = await send_chatroom_message(
+                session_id,
+                ChatRoomMessageRequest(message="Hello AI group"),
+            )
+
+        history = await get_session_by_id(session_id)
+
+        self.assertEqual(history["session"].mode, "open_chat")
+        self.assertEqual(response.session_id, session_id)
+        self.assertEqual(
+            [message.speaker for message in response.messages],
+            ["DeepSeek", "Kimi"],
+        )
+        self.assertEqual(
+            [message.speaker for message in history["messages"]],
+            ["user", "DeepSeek", "Kimi"],
+        )
+        self.assertEqual(history["messages"][0].content, "Hello AI group")
+        self.assertTrue(
+            all(message.content.strip() for message in history["messages"])
+        )
+
+    async def test_open_chat_kimi_mention_only_calls_kimi(self):
+        created = await create_chatroom(CreateChatRoomRequest(participants=[
+            {"model": "deepseek"}, {"model": "kimi"},
+        ]))
+        with patch(
+            "app.orchestrator.chatroom.create_provider",
+            side_effect=self.fake_provider_for,
+        ):
+            response = await send_chatroom_message(
+                created["session_id"],
+                ChatRoomMessageRequest(message="@Kimi challenge this opinion"),
+            )
+
+        self.assertEqual([message.speaker for message in response.messages], ["Kimi"])
+        history = (await get_session_by_id(created["session_id"]))["messages"]
+        self.assertEqual(history[0].mentions, ["kimi"])
+        self.assertEqual(history[0].content, "challenge this opinion")
+        self.assertEqual(history[0].message_type, "chat")
+        self.assertEqual(history[1].message_type, "chat")
+
+    async def test_open_chat_all_mention_calls_every_participant(self):
+        created = await create_chatroom(CreateChatRoomRequest(participants=[
+            {"model": "deepseek"}, {"model": "kimi"},
+        ]))
+        with patch(
+            "app.orchestrator.chatroom.create_provider",
+            side_effect=self.fake_provider_for,
+        ):
+            response = await send_chatroom_message(
+                created["session_id"],
+                ChatRoomMessageRequest(message="@all summarize"),
+            )
+
+        self.assertEqual(
+            [message.speaker for message in response.messages],
+            ["DeepSeek", "Kimi"],
+        )
+
+    async def test_open_chat_stream_emits_thinking_before_each_message(self):
+        created = await create_chatroom(CreateChatRoomRequest(participants=[
+            {"model": "deepseek"}, {"model": "kimi"},
+        ]))
+        with patch(
+            "app.orchestrator.chatroom.create_provider",
+            side_effect=self.fake_provider_for,
+        ):
+            response = await stream_chatroom_message(
+                created["session_id"],
+                ChatRoomMessageRequest(message="Compare both views"),
+            )
+            chunks = []
+            async for chunk in response.body_iterator:
+                chunks.append(chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk)
+
+        events = [json.loads(line) for line in "".join(chunks).splitlines()]
+        self.assertEqual(
+            [(event["type"], event["speaker"]) for event in events],
+            [
+                ("status", "DeepSeek"),
+                ("message", "DeepSeek"),
+                ("status", "Kimi"),
+                ("message", "Kimi"),
+            ],
+        )
+
+    async def test_open_conversation_history_survives_storage_reconnect(self):
+        created = await create_chatroom(CreateChatRoomRequest(participants=[
+            {"model": "deepseek"}, {"model": "kimi"},
+        ]))
+        with patch(
+            "app.orchestrator.chatroom.create_provider",
+            side_effect=self.fake_provider_for,
+        ):
+            await send_chatroom_message(
+                created["session_id"],
+                ChatRoomMessageRequest(message="Persist this group chat"),
+            )
+
+        initialize_database()
+        restored = await get_session_by_id(created["session_id"])
+
+        self.assertEqual(restored["session"].mode, "open_chat")
+        self.assertEqual(
+            [message.speaker for message in restored["messages"]],
+            ["user", "DeepSeek", "Kimi"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

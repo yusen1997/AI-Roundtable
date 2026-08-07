@@ -1,0 +1,253 @@
+<script setup>
+import { computed, onMounted, ref } from "vue";
+import ChatRoom from "./components/ChatRoom.vue";
+import DiscussionResult from "./components/DiscussionResult.vue";
+import DiscussionSettings from "./components/DiscussionSettings.vue";
+import ModeSelector from "./components/ModeSelector.vue";
+import ParticipantEditor from "./components/ParticipantEditor.vue";
+import PasswordGate from "./components/PasswordGate.vue";
+
+const API_BASE_URL = "http://127.0.0.1:8000";
+const ACCESS_STORAGE_KEY = "ai_roundtable_access";
+const passwordVerified = ref(false);
+const screen = ref("selector");
+const topic = ref("");
+const rounds = ref(2);
+const discussionStyle = ref("meeting");
+const responseLength = ref("normal");
+const models = ref([]);
+const participants = ref([]);
+const turns = ref([]);
+const isLoadingModels = ref(false);
+const isRunning = ref(false);
+const errorMessage = ref("");
+const discussionId = ref("");
+const currentSessionId = ref("");
+const currentStatus = ref(null);
+
+const selectedParticipants = computed(() =>
+  participants.value.filter((participant) => participant.modelId),
+);
+const moderatorName = computed(() => {
+  const moderator = selectedParticipants.value.find(
+    (participant) => participant.personaType === "moderator",
+  );
+  return moderator ? modelById(moderator.modelId)?.name || moderator.modelId : "";
+});
+function modelById(modelId) {
+  return models.value.find((model) => model.id === modelId);
+}
+function participantPayload(participant, includeModerator = true) {
+  return {
+    model: participant.modelId,
+    temperature: Number(participant.temperature),
+    persona_type: includeModerator
+      ? participant.personaType || "analyst"
+      : participant.personaType === "moderator" ? "analyst" : participant.personaType || "analyst",
+    custom_instruction: participant.customInstruction?.trim() || null,
+  };
+}
+const chatParticipants = computed(() =>
+  selectedParticipants.value.map((participant) => participantPayload(participant, false)),
+);
+const expectedTurnCount = computed(
+  () => selectedParticipants.value.length * Number(rounds.value || 0),
+);
+const shouldShowResults = computed(
+  () => isRunning.value || turns.value.length > 0 || Boolean(discussionId.value),
+);
+
+function participantFromModel(model) {
+  return {
+    modelId: model.id,
+    temperature: model.capabilities?.temperature?.default ?? 0.7,
+    personaType: "analyst",
+    customInstruction: "",
+  };
+}
+
+function selectStructured(style) {
+  discussionStyle.value = style;
+  screen.value = "structured";
+  errorMessage.value = "";
+}
+
+function returnHome() {
+  if (!isRunning.value) screen.value = "selector";
+}
+
+async function loadModels() {
+  isLoadingModels.value = true;
+  errorMessage.value = "";
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/models`);
+    if (!response.ok) throw new Error(`Failed to load models: ${response.status}\n加载模型失败：${response.status}`);
+    models.value = await response.json();
+    if (participants.value.length === 0) participants.value = models.value.map(participantFromModel);
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : "Failed to load available models.\n加载可用模型失败。";
+  } finally {
+    isLoadingModels.value = false;
+  }
+}
+
+function addTurnFromLine(line) {
+  const cleanLine = line.trim();
+  if (!cleanLine) return;
+  try {
+    const event = JSON.parse(cleanLine);
+    if (event.type === "status") {
+      currentStatus.value = { round_number: event.round_number, speaker: event.speaker, status: event.status };
+    } else if (event.type === "turn" && event.turn) {
+      turns.value.push(event.turn);
+      currentStatus.value = null;
+    } else if (event.type === "discussion_completed") {
+      discussionId.value = event.discussion_id || "";
+      currentSessionId.value = event.discussion_id || "";
+      currentStatus.value = null;
+    } else if (event.type === "discussion_started") {
+      discussionId.value = event.discussion_id || "";
+      currentSessionId.value = event.discussion_id || "";
+    } else if (event.round_number && event.speaker) {
+      turns.value.push(event);
+    }
+  } catch (error) {
+    console.error("Failed to parse streaming line / 解析流数据失败：", line, error);
+    throw new Error("The server returned an invalid streaming response.\n服务器返回了无效的流式响应。");
+  }
+}
+
+async function getErrorMessage(response) {
+  const responseText = await response.text();
+  if (!responseText) return `Request failed: ${response.status}\n请求失败：${response.status}`;
+  try {
+    const data = JSON.parse(responseText);
+    if (typeof data.detail === "string") return data.detail;
+    if (Array.isArray(data.detail)) return `${data.detail.map((item) => item.msg || JSON.stringify(item)).join("; ")}\n请求参数无效。`;
+    return data.message || `Request failed: ${response.status}\n请求失败：${response.status}`;
+  } catch {
+    return responseText;
+  }
+}
+
+async function startDiscussion() {
+  errorMessage.value = "";
+  turns.value = [];
+  discussionId.value = "";
+  currentSessionId.value = "";
+  currentStatus.value = null;
+  const cleanTopic = topic.value.trim();
+  const roundCount = Number(rounds.value);
+
+  if (!cleanTopic) {
+    errorMessage.value = "Please enter a discussion topic.\n请输入讨论主题。";
+    return;
+  }
+  if (!Number.isInteger(roundCount) || roundCount < 1 || roundCount > 10) {
+    errorMessage.value = "Rounds must be an integer between 1 and 10.\n讨论轮数必须是1至10之间的整数。";
+    return;
+  }
+  if (selectedParticipants.value.length === 0) {
+    errorMessage.value = "Please add at least one AI participant.\n请至少添加一个AI参与者。";
+    return;
+  }
+
+  isRunning.value = true;
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/roundtable/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+      body: JSON.stringify({
+        topic: cleanTopic,
+        rounds: roundCount,
+        discussion_style: discussionStyle.value,
+        response_length: responseLength.value,
+        participants: selectedParticipants.value.map(participantPayload),
+      }),
+    });
+
+    if (!response.ok) throw new Error(await getErrorMessage(response));
+    if (!response.body) throw new Error("Streaming is not supported by this browser.\n当前浏览器不支持流式响应。");
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) addTurnFromLine(line);
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) addTurnFromLine(buffer);
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : "Failed to run the discussion.\n运行讨论失败。";
+  } finally {
+    currentStatus.value = null;
+    isRunning.value = false;
+  }
+}
+
+function handlePasswordVerified() {
+  window.localStorage.setItem(ACCESS_STORAGE_KEY, "true");
+  passwordVerified.value = true;
+  if (models.value.length === 0) loadModels();
+}
+
+onMounted(() => {
+  passwordVerified.value = window.localStorage.getItem(ACCESS_STORAGE_KEY) === "true";
+
+  // Browser-console test helper: window.resetAIRoundtableAccess()
+  window.resetAIRoundtableAccess = () => {
+    window.localStorage.removeItem(ACCESS_STORAGE_KEY);
+    passwordVerified.value = false;
+  };
+
+  if (passwordVerified.value) loadModels();
+});
+</script>
+
+<template>
+  <PasswordGate v-if="!passwordVerified" @verified="handlePasswordVerified" />
+
+  <ModeSelector v-else-if="screen === 'selector'" :models="models" :loading-models="isLoadingModels" @select-structured="selectStructured" @select-open="screen = 'open'" />
+
+  <main v-else-if="screen === 'structured'" class="page">
+    <section class="panel">
+      <header class="page-header">
+        <button type="button" class="back-button" :disabled="isRunning" @click="returnHome">← Modes / 返回模式</button>
+        <div><h1>Structured Discussion<br /><span>结构化讨论</span></h1><p>Configure a guided multi-AI discussion.<br />配置一场有流程的多AI讨论。</p></div>
+      </header>
+
+      <div class="topic-field">
+        <label for="topic">Topic<br /><span>讨论主题</span></label>
+        <textarea id="topic" v-model="topic" placeholder="Enter a discussion topic...&#10;请输入讨论主题……" :disabled="isRunning" />
+      </div>
+
+      <DiscussionSettings v-model:rounds="rounds" v-model:discussion-style="discussionStyle" v-model:response-length="responseLength" :disabled="isRunning" />
+      <ParticipantEditor v-model:participants="participants" :models="models" :disabled="isRunning" :loading="isLoadingModels" />
+
+      <button class="start-button" :disabled="isRunning || isLoadingModels" @click="startDiscussion">
+        {{ isRunning ? "Discussion in progress... / 讨论进行中……" : "Start Discussion / 开始讨论" }}
+      </button>
+      <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
+    </section>
+
+    <DiscussionResult :visible="shouldShowResults" :turns="turns" :is-running="isRunning" :session-id="currentSessionId" :discussion-id="discussionId" :current-status="currentStatus" :expected-turn-count="expectedTurnCount" :models="models" :moderator-name="moderatorName" />
+  </main>
+
+  <ChatRoom v-else :participants="chatParticipants" :models="models" :loading-participants="isLoadingModels" @back="returnHome" />
+</template>
+
+<style scoped>
+* { box-sizing: border-box; }
+.page { min-height: 100vh; padding: 36px 18px; background: #f3f5f8; color: #172033; font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif; }
+.panel { max-width: 1200px; margin: 0 auto 24px; padding: 30px; background: #fff; border: 1px solid #dce1e8; border-radius: 16px; text-align: left; box-shadow: 0 8px 30px rgb(20 34 55 / 5%); }
+.page-header { display: grid; gap: 22px; margin-bottom: 28px; }.page-header h1 { margin: 0 0 9px; color: #101828; font-size: 34px; line-height: 1.08; }.page-header h1 span { color: #3567cf; font-size: .68em; }.page-header p { margin: 0; color: #667085; line-height: 1.6; }
+.back-button { justify-self: start; padding: 8px 12px; border: 1px solid #d5dce7; border-radius: 9px; background: #fff; color: #475467; font: inherit; cursor: pointer; }
+.topic-field { margin-bottom: 24px; }.topic-field label { display: block; margin-bottom: 9px; font-weight: 750; line-height: 1.35; }.topic-field label span { color: #667085; font-size: .88em; }.topic-field textarea { width: 100%; min-height: 118px; padding: 12px; border: 1px solid #bbc4d0; border-radius: 9px; background: #fff; color: #172033; font: inherit; line-height: 1.55; resize: vertical; }.topic-field textarea:focus { border-color: #2563eb; outline: 3px solid rgb(37 99 235 / 12%); }
+.start-button { margin-top: 24px; padding: 12px 20px; border: 0; border-radius: 9px; background: #2563eb; color: #fff; font: inherit; font-weight: 750; cursor: pointer; }button:disabled { cursor: not-allowed; opacity: .5; }.error { margin-top: 16px; color: #b42318; white-space: pre-line; }
+@media (max-width: 650px) { .page { padding: 16px 10px; }.panel { padding: 20px 16px; } }
+</style>

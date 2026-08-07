@@ -1,0 +1,234 @@
+<script setup>
+import { computed, ref } from "vue";
+import { assignModerator, insertBeforeModerator } from "../utils/participantOrder.js";
+
+const PERSONA_OPTIONS = [
+  { value: "analyst", label: "Analyst / 分析师" },
+  { value: "debater", label: "Debater / 辩论者" },
+  { value: "creative", label: "Creative / 创意者" },
+  { value: "teacher", label: "Teacher / 教授" },
+  { value: "moderator", label: "Moderator / 主持人" },
+];
+
+const participants = defineModel("participants", { required: true });
+const props = defineProps({
+  models: { type: Array, required: true },
+  disabled: { type: Boolean, default: false },
+  loading: { type: Boolean, default: false },
+});
+
+const draggedModelId = ref("");
+const dragOverIndex = ref(null);
+const assignedModelIds = computed(
+  () => new Set(participants.value.map((participant) => participant.modelId).filter(Boolean)),
+);
+
+function modelById(modelId) {
+  return props.models.find((model) => model.id === modelId);
+}
+
+function temperatureCapability(participant) {
+  return modelById(participant.modelId)?.capabilities?.temperature || {
+    mode: "variable", default: 0.7, min: 0.0, max: 1.5,
+  };
+}
+
+function isTemperatureFixed(participant) {
+  return temperatureCapability(participant).mode === "fixed";
+}
+
+function actualTemperature(participant) {
+  const capability = temperatureCapability(participant);
+  return capability.mode === "fixed" ? capability.value : participant.temperature;
+}
+
+function newParticipant(model = null) {
+  return {
+    modelId: model?.id || "",
+    temperature: model?.capabilities?.temperature?.default ?? 0.7,
+    personaType: "analyst",
+    customInstruction: "",
+  };
+}
+
+function startDragging(modelId) {
+  if (!props.disabled) draggedModelId.value = modelId;
+}
+
+function stopDragging() {
+  draggedModelId.value = "";
+  dragOverIndex.value = null;
+}
+
+function dropModel(index) {
+  const modelId = draggedModelId.value;
+  if (!modelId || props.disabled) return;
+
+  const target = participants.value[index];
+  const previousIndex = participants.value.findIndex(
+    (participant) => participant.modelId === modelId,
+  );
+
+  if (previousIndex >= 0 && previousIndex !== index) {
+    participants.value[previousIndex].modelId = target.modelId;
+  }
+
+  target.modelId = modelId;
+  stopDragging();
+}
+
+function adjustTemperature(participant, event) {
+  if (isTemperatureFixed(participant)) return;
+  const capability = temperatureCapability(participant);
+  const direction = event.deltaY < 0 ? 0.1 : -0.1;
+  participant.temperature = Math.min(
+    capability.max ?? 1.5,
+    Math.max(capability.min ?? 0, Math.round((participant.temperature + direction) * 10) / 10),
+  );
+}
+
+function addParticipant() {
+  insertBeforeModerator(participants.value, newParticipant());
+}
+
+function setPersonaType(index, personaType) {
+  if (props.disabled) return;
+  const participant = participants.value[index];
+  if (personaType === "moderator") {
+    assignModerator(participants.value, index);
+  } else {
+    participant.personaType = personaType;
+  }
+}
+
+function removeParticipant(index) {
+  if (!props.disabled && participants.value.length > 1) participants.value.splice(index, 1);
+}
+
+function removeModel(index) {
+  if (!props.disabled) participants.value[index].modelId = "";
+}
+</script>
+
+<template>
+  <section class="participant-field">
+    <div class="section-heading">
+      <div>
+        <h2>Participants<br /><span>参与者</span></h2>
+        <p>Arrange models and select concise Persona templates.<br />安排模型顺序并选择精简Persona模板。</p>
+      </div>
+      <button type="button" class="secondary-button" :disabled="disabled" @click="addParticipant">+ Add seat<br />+ 添加席位</button>
+    </div>
+
+    <p v-if="loading" class="notice">Loading models...<br />正在加载模型……</p>
+
+    <div v-else class="participant-editor">
+      <div class="participant-table">
+        <div class="participant-header">
+          <span>Speaking Order<br />发言顺序</span>
+          <span>Persona Settings<br />Persona设置</span>
+          <span>AI Model<br />AI模型</span>
+        </div>
+
+        <article v-for="(participant, index) in participants" :key="index" class="participant-row" :class="{ 'moderator-row': participant.personaType === 'moderator' }">
+          <div class="order-cell">
+            <span class="order-number">{{ index + 1 }}</span>
+            <span>Speaker {{ index + 1 }}<br />第{{ index + 1 }}位发言</span>
+          </div>
+
+          <div class="persona-card">
+            <h3>{{ modelById(participant.modelId)?.name || "Unassigned / 未分配" }}</h3>
+            <label class="persona-field">
+              <span>Persona / 角色模板</span>
+              <select :value="participant.personaType || 'analyst'" :disabled="disabled" @change="setPersonaType(index, $event.target.value)">
+                <option v-for="option in PERSONA_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+              </select>
+            </label>
+            <details class="advanced-settings">
+              <summary>Advanced Settings / 高级设置 <span class="accordion-arrow">▼</span></summary>
+              <label class="temperature-field">
+                <span>Temperature / 温度</span>
+                <span class="temperature-values">
+                  <small>Requested Temperature / 请求温度：<strong>{{ Number(participant.temperature).toFixed(1) }}</strong></small>
+                  <small>Actual Temperature / 实际温度：<strong>{{ Number(actualTemperature(participant)).toFixed(1) }}</strong></small>
+                </span>
+                <template v-if="isTemperatureFixed(participant)">
+                  <input :value="actualTemperature(participant)" type="range" min="0" max="1.5" step="0.1" disabled />
+                  <span class="fixed-badge">Fixed by model / 由模型固定</span>
+                </template>
+                <template v-else>
+                  <input v-model.number="participant.temperature" type="range" :min="temperatureCapability(participant).min" :max="temperatureCapability(participant).max" step="0.1" :disabled="disabled" @wheel.prevent="adjustTemperature(participant, $event)" />
+                  <span class="range-labels"><small>{{ Number(temperatureCapability(participant).min ?? 0).toFixed(1) }}<br />Precise / 精确</small><small>{{ Number(temperatureCapability(participant).default ?? 0.7).toFixed(1) }}<br />Balanced / 平衡</small><small>{{ Number(temperatureCapability(participant).max ?? 1.5).toFixed(1) }}<br />Creative / 创意</small></span>
+                </template>
+              </label>
+              <label class="prompt-field">
+                <span>System Prompt<br />系统提示词</span>
+                <small>Override or add extra instructions to this AI persona.<br />覆盖或补充此AI角色的指令。</small>
+                <textarea v-model="participant.customInstruction" maxlength="500" :disabled="disabled" placeholder="Optional custom instructions...&#10;可选的自定义指令……" />
+              </label>
+            </details>
+          </div>
+
+          <div class="model-dropzone" :class="{ 'is-over': dragOverIndex === index, 'has-model': participant.modelId }" @dragenter.prevent="dragOverIndex = index" @dragover.prevent="dragOverIndex = index" @dragleave="dragOverIndex = null" @drop.prevent="dropModel(index)">
+            <div v-if="participant.modelId" class="assigned-model">
+              <span class="model-mark">{{ modelById(participant.modelId)?.name?.charAt(0) }}</span>
+              <span><strong>{{ modelById(participant.modelId)?.name }}</strong><small>Model / 模型：{{ participant.modelId }}</small></span>
+              <button type="button" aria-label="Remove model / 移除模型" :disabled="disabled" @click="removeModel(index)">×</button>
+            </div>
+            <span v-else class="drop-hint">Drop a model here<br />拖拽模型到这里</span>
+          </div>
+
+          <button type="button" class="remove-row" aria-label="Delete seat / 删除席位" :disabled="disabled || participants.length === 1" @click="removeParticipant(index)">×</button>
+        </article>
+      </div>
+
+      <aside class="model-library">
+        <div class="library-heading"><strong>Model Library<br />模型库</strong><small>Drag models into a seat.<br />将模型拖入席位。</small></div>
+        <div v-for="model in models" :key="model.id" class="draggable-model" :class="{ 'is-assigned': assignedModelIds.has(model.id) }" :draggable="!disabled" @dragstart="startDragging(model.id)" @dragend="stopDragging">
+          <span class="drag-handle">⋮⋮</span><span class="model-mark">{{ model.name.charAt(0) }}</span><span><strong>{{ model.name }}</strong><small>{{ model.description }}</small></span>
+        </div>
+      </aside>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+* { box-sizing: border-box; }
+.participant-field { margin-top: 28px; }
+.section-heading { display: flex; justify-content: space-between; gap: 20px; align-items: flex-end; margin-bottom: 14px; }
+h2 { margin: 0 0 4px; color: #172033; font-size: 18px; line-height: 1.35; }
+h2 span { color: #667085; font-size: .88em; }
+.section-heading p { margin: 0; color: #667085; line-height: 1.6; }
+.secondary-button { padding: 9px 14px; border: 1px solid #c6d0df; border-radius: 9px; background: #fff; color: #1d4ed8; font: inherit; font-weight: 700; cursor: pointer; line-height: 1.25; }
+.participant-editor { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 18px; align-items: start; }
+.participant-table, .model-library { border: 1px solid #dce1e8; border-radius: 12px; overflow: hidden; }
+.participant-header, .participant-row { display: grid; grid-template-columns: 135px minmax(300px, 1fr) minmax(190px, .75fr); gap: 14px; align-items: center; }
+.participant-header { padding: 11px 42px 11px 16px; background: #f7f8fa; color: #667085; font-size: 12px; font-weight: 750; line-height: 1.4; }
+.participant-row { position: relative; min-height: 310px; padding: 16px 42px 16px 16px; border-top: 1px solid #e8ebef; }
+.order-cell, .assigned-model, .draggable-model { display: flex; gap: 10px; align-items: center; }
+.order-cell { color: #475467; font-size: 13px; line-height: 1.45; }
+.order-number, .model-mark { display: grid; flex: 0 0 auto; place-items: center; width: 36px; height: 36px; border-radius: 9px; background: #eaf0ff; color: #1d4ed8; font-weight: 800; }
+.persona-card { display: grid; gap: 15px; padding: 16px; border: 1px solid #dce3ee; border-radius: 11px; background: #fbfcfe; }
+.persona-card h3 { margin: 0; color: #172033; font-size: 18px; }
+.moderator-row { background: #f8f5ff; }.moderator-row .persona-card { border-color: #b9a7e8; background: #fcfaff; }
+.temperature-field, .prompt-field, .persona-field { display: grid; gap: 8px; color: #475467; font-size: 13px; font-weight: 650; }
+.persona-field select { width: 100%; padding: 9px 10px; border: 1px solid #bbc4d0; border-radius: 8px; background: #fff; color: #172033; font: inherit; }
+.advanced-settings { padding-top: 2px; color: #667085; font-size: 13px; }.advanced-settings summary { display: flex; justify-content: space-between; cursor: pointer; font-weight: 700; list-style: none; }.advanced-settings summary::-webkit-details-marker { display: none; }.accordion-arrow { transition: transform .15s ease; }.advanced-settings[open] .accordion-arrow { transform: rotate(180deg); }.advanced-settings[open] { display: grid; gap: 18px; padding: 12px; border: 1px solid #dce3ee; border-radius: 9px; background: #fff; }.advanced-settings .prompt-field small { color: #667085; font-weight: 400; line-height: 1.45; }
+.temperature-field input { width: 100%; accent-color: #2563eb; }
+.temperature-values { display: flex; flex-wrap: wrap; gap: 8px 18px; color: #667085; font-weight: 500; }
+.temperature-values strong { color: #172033; }
+.fixed-badge { justify-self: start; padding: 5px 8px; border-radius: 999px; background: #eef2f6; color: #475467; font-size: 12px; font-weight: 700; }
+.range-labels { display: flex; justify-content: space-between; color: #7b8492; font-weight: 500; line-height: 1.35; }
+.range-labels small:nth-child(2) { text-align: center; }.range-labels small:last-child { text-align: right; }
+.prompt-field textarea { width: 100%; min-height: 96px; padding: 10px; border: 1px solid #bbc4d0; border-radius: 8px; color: #172033; font: inherit; resize: vertical; }.persona-field select:focus, .prompt-field textarea:focus { border-color: #2563eb; outline: 3px solid rgb(37 99 235 / 12%); }
+.model-dropzone { min-height: 80px; display: flex; align-items: center; padding: 10px; border: 1.5px dashed #bdc6d3; border-radius: 10px; background: #fafbfc; transition: .15s ease; }
+.model-dropzone.is-over { border-color: #2563eb; background: #eff6ff; box-shadow: 0 0 0 3px rgb(37 99 235 / 10%); }.model-dropzone.has-model { border-style: solid; border-color: #c8d5ed; background: #f7f9ff; }
+.drop-hint { width: 100%; color: #8a94a3; font-size: 13px; text-align: center; line-height: 1.5; }.assigned-model { width: 100%; }
+.assigned-model > span:nth-child(2), .draggable-model > span:last-child { min-width: 0; display: grid; gap: 3px; }.assigned-model small, .draggable-model small { color: #667085; font-size: 12px; line-height: 1.4; white-space: pre-line; }
+.assigned-model button, .remove-row { border: 0; background: transparent; color: #8f99a8; font-size: 22px; cursor: pointer; }.assigned-model button { margin-left: auto; }.remove-row { position: absolute; right: 11px; }
+.model-library { padding: 14px; background: #f8f9fb; }.library-heading { display: grid; gap: 4px; margin-bottom: 12px; color: #172033; line-height: 1.4; }.library-heading small { color: #667085; }
+.draggable-model { margin-top: 10px; padding: 12px 9px; border: 1px solid #d8dee8; border-radius: 9px; background: #fff; cursor: grab; user-select: none; }.draggable-model.is-assigned { border-color: #a9bfea; background: #f1f5ff; }.drag-handle { color: #a2aab7; letter-spacing: -3px; }
+button:disabled { cursor: not-allowed; opacity: .5; }.notice { color: #667085; }
+@media (max-width: 950px) { .participant-editor { grid-template-columns: 1fr; }.model-library { grid-row: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }.library-heading { grid-column: 1 / -1; }.draggable-model { margin-top: 0; }.participant-header { display: none; }.participant-row { grid-template-columns: 1fr; min-height: 0; padding: 18px 44px 18px 18px; } }
+@media (max-width: 650px) { .section-heading { align-items: flex-start; flex-direction: column; } }
+</style>
