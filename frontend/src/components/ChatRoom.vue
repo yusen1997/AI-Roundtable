@@ -2,7 +2,7 @@
 import { nextTick, ref, watch } from "vue";
 import SessionHistory from "./SessionHistory.vue";
 
-const API_BASE_URL = "http://127.0.0.1:8000";
+const API_BASE_URL = "";
 const props = defineProps({
   participants: { type: Array, required: true },
   models: { type: Array, default: () => [] },

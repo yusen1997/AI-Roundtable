@@ -3,7 +3,7 @@ import { ref, watch } from "vue";
 import ChatWindow from "./ChatWindow.vue";
 import SessionHistory from "./SessionHistory.vue";
 
-const API_BASE_URL = "http://127.0.0.1:8000";
+const API_BASE_URL = "";
 const props = defineProps({
   visible: { type: Boolean, default: false },
   turns: { type: Array, required: true },

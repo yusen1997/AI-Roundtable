@@ -7,7 +7,7 @@ import ModeSelector from "./components/ModeSelector.vue";
 import ParticipantEditor from "./components/ParticipantEditor.vue";
 import PasswordGate from "./components/PasswordGate.vue";
 
-const API_BASE_URL = "http://127.0.0.1:8000";
+const API_BASE_URL = "";
 const ACCESS_STORAGE_KEY = "ai_roundtable_access";
 const passwordVerified = ref(false);
 const screen = ref("selector");
