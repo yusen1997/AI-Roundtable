@@ -14,7 +14,7 @@ const screen = ref("selector");
 const topic = ref("");
 const rounds = ref(2);
 const discussionStyle = ref("meeting");
-const responseLength = ref("normal");
+const responseStyle = ref("normal");
 const models = ref([]);
 const participants = ref([]);
 const turns = ref([]);
@@ -91,13 +91,34 @@ async function loadModels() {
   }
 }
 
-function addTurnFromLine(line) {
-  const cleanLine = line.trim();
-  if (!cleanLine) return;
-  try {
-    const event = JSON.parse(cleanLine);
+function findStreamingTurn(event) {
+  return turns.value.findLast(
+    (turn) => turn.round_number === event.round_number && turn.speaker === event.speaker,
+  );
+}
+
+function handleStreamEvent(event) {
     if (event.type === "status") {
       currentStatus.value = { round_number: event.round_number, speaker: event.speaker, status: event.status };
+    } else if (event.type === "token") {
+      let turn = findStreamingTurn(event);
+      if (!turn) {
+        turn = {
+          round_number: event.round_number,
+          speaker: event.speaker,
+          status: "generating",
+          truncated: false,
+          message: { role: "assistant", speaker: event.speaker, content: "" },
+        };
+        turns.value.push(turn);
+      }
+      turn.message.content += event.content || "";
+    } else if ((event.type === "done" || event.type === "summary" || event.type === "error") && event.turn) {
+      if (event.type === "summary") event.turn.is_summary = true;
+      const existing = findStreamingTurn(event.turn);
+      if (existing) Object.assign(existing, event.turn);
+      else turns.value.push(event.turn);
+      currentStatus.value = null;
     } else if (event.type === "turn" && event.turn) {
       turns.value.push(event.turn);
       currentStatus.value = null;
@@ -111,8 +132,20 @@ function addTurnFromLine(line) {
     } else if (event.round_number && event.speaker) {
       turns.value.push(event);
     }
+}
+
+function addSseFrame(frame) {
+  const data = frame
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).trimStart())
+    .join("\n")
+    .trim();
+  if (!data) return;
+  try {
+    handleStreamEvent(JSON.parse(data));
   } catch (error) {
-    console.error("Failed to parse streaming line / 解析流数据失败：", line, error);
+    console.error("Failed to parse SSE event / 解析SSE事件失败：", data, error);
     throw new Error("The server returned an invalid streaming response.\n服务器返回了无效的流式响应。");
   }
 }
@@ -156,12 +189,12 @@ async function startDiscussion() {
   try {
     const response = await fetch(`${API_BASE_URL}/api/roundtable/stream`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
       body: JSON.stringify({
         topic: cleanTopic,
         rounds: roundCount,
         discussion_style: discussionStyle.value,
-        response_length: responseLength.value,
+        response_style: responseStyle.value,
         participants: selectedParticipants.value.map(participantPayload),
       }),
     });
@@ -176,12 +209,12 @@ async function startDiscussion() {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) addTurnFromLine(line);
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? "";
+      for (const frame of frames) addSseFrame(frame);
     }
     buffer += decoder.decode();
-    if (buffer.trim()) addTurnFromLine(buffer);
+    if (buffer.trim()) addSseFrame(buffer);
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : "Failed to run the discussion.\n运行讨论失败。";
   } finally {
@@ -226,7 +259,7 @@ onMounted(() => {
         <textarea id="topic" v-model="topic" placeholder="Enter a discussion topic...&#10;请输入讨论主题……" :disabled="isRunning" />
       </div>
 
-      <DiscussionSettings v-model:rounds="rounds" v-model:discussion-style="discussionStyle" v-model:response-length="responseLength" :disabled="isRunning" />
+      <DiscussionSettings v-model:rounds="rounds" v-model:discussion-style="discussionStyle" v-model:response-style="responseStyle" :disabled="isRunning" />
       <ParticipantEditor v-model:participants="participants" :models="models" :disabled="isRunning" :loading="isLoadingModels" />
 
       <button class="start-button" :disabled="isRunning || isLoadingModels" @click="startDiscussion">

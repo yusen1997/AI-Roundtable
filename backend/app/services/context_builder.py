@@ -15,6 +15,7 @@ def build_context(
     *,
     original_topic: str | None = None,
     max_chars: int = MAX_CONTEXT_CHARS,
+    include_previous_summary: bool = True,
 ) -> list[ChatMessage]:
     """Build topic + rolling summary + bounded current-round context."""
 
@@ -27,11 +28,16 @@ def build_context(
             round_number=0,
         )
     ]
-    if session.summary:
+    if include_previous_summary and session.summary:
         protected.append(ChatMessage(
             role="user",
             speaker="moderator-summary",
-            content=f"Previous moderator summary / 上一轮主持人总结：\n{session.summary}",
+            content=(
+                "这是上一轮会议总结。\n"
+                "不要重复已有观点。\n"
+                "请基于总结提出新的分析、补充或反驳。\n\n"
+                f"{session.summary}"
+            ),
         ))
 
     protected_chars = sum(len(message.content) for message in protected)

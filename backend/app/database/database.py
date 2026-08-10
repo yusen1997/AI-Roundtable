@@ -31,6 +31,7 @@ def initialize_database() -> None:
                 mode TEXT NOT NULL,
                 topic TEXT NOT NULL,
                 participants TEXT NOT NULL DEFAULT '[]',
+                round_summaries TEXT NOT NULL DEFAULT '[]',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -44,6 +45,7 @@ def initialize_database() -> None:
                 message_type TEXT,
                 mentions TEXT,
                 round_number INTEGER,
+                truncated INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
@@ -58,3 +60,15 @@ def initialize_database() -> None:
             }
             if "summary" not in columns:
                 connection.execute("ALTER TABLE sessions ADD COLUMN summary TEXT")
+            if "round_summaries" not in columns:
+                connection.execute(
+                    "ALTER TABLE sessions ADD COLUMN round_summaries TEXT NOT NULL DEFAULT '[]'"
+                )
+            message_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(messages)")
+            }
+            if "truncated" not in message_columns:
+                connection.execute(
+                    "ALTER TABLE messages ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0"
+                )

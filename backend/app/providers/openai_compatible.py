@@ -4,14 +4,15 @@ import time
 from app.models.chat import ChatMessage
 from app.providers.base import AIProvider
 from app.providers.capabilities import adapt_request_parameters
+from app.providers.capabilities import get_model_capabilities
+from app.providers.response_styles import (
+    COMPLETENESS_INSTRUCTION,
+    KIMI_COMPLETENESS_INSTRUCTION,
+    KIMI_STYLE_TOKEN_LIMITS,
+    STYLE_CONFIG,
+)
 
 
-MAX_OUTPUT_TOKENS = 2500
-TOKEN_LIMITS = {
-    "short": 500,
-    "normal": 1500,
-    "detailed": 2500,
-}
 LEAKED_PLANNING_PHRASES = (
     "my role:",
     "my role is",
@@ -50,6 +51,7 @@ class OpenAICompatibleProvider(AIProvider):
         base_url: str,
         model: str,
         temperature: float = 0.7,
+        max_tokens: int | None = None,
     ) -> None:
 
 
@@ -59,6 +61,7 @@ class OpenAICompatibleProvider(AIProvider):
         self.model = model
 
         self.temperature = temperature
+        self.max_tokens = max_tokens
 
 
 
@@ -77,8 +80,7 @@ class OpenAICompatibleProvider(AIProvider):
     ) -> ChatMessage:
 
 
-        response_length = getattr(self, "response_length", "normal")
-        max_tokens = TOKEN_LIMITS.get(response_length, TOKEN_LIMITS["normal"])
+        max_tokens = self._configured_max_tokens()
         api_messages = self._build_messages(
             messages,
             discussion_style,
@@ -311,44 +313,148 @@ class OpenAICompatibleProvider(AIProvider):
                     f"{self.name} 无法生成安全的最终回复。"
                 )
 
-        if finish_reason == "length":
-            content = (
-                f"{content.rstrip()}\n\n"
-                "[Response truncated because maximum length reached]\n"
-                "[回复因达到最大长度而被截断]"
-            )
-
-
-
         return ChatMessage(
             role="assistant",
             speaker=self.name,
             content=content.strip(),
+            truncated=finish_reason == "length",
+            finish_reason=finish_reason,
         )
 
 
 
 
+
+    def _configured_max_tokens(self) -> int:
+        capability = get_model_capabilities(
+            self.model, self.name
+        ).get("max_tokens", {})
+        requested = getattr(self, "max_tokens", None)
+        if requested is None:
+            style = getattr(self, "response_style", "normal")
+            if self._is_kimi_model():
+                requested = KIMI_STYLE_TOKEN_LIMITS[style]
+            else:
+                requested = STYLE_CONFIG[style]["max_tokens"]
+        adapted = adapt_request_parameters(
+            model=self.model,
+            provider_name=self.name,
+            parameters={"max_tokens": requested},
+        )
+        return int(adapted.get("max_tokens", requested))
+
+    def _is_kimi_model(self) -> bool:
+        identity = f"{self.name} {self.model}".lower()
+        return "kimi" in identity or "moonshot" in identity
+
+    async def stream_chat(
+        self,
+        messages: list[ChatMessage],
+        discussion_style: str = "meeting",
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ):
+        requested_max_tokens = max_tokens or self._configured_max_tokens()
+        requested_temperature = (
+            self.temperature if temperature is None else temperature
+        )
+        api_messages = self._build_messages(
+            messages,
+            discussion_style,
+            max_tokens=requested_max_tokens,
+        )
+        effective_parameters = adapt_request_parameters(
+            model=self.model,
+            provider_name=self.name,
+            parameters={
+                "temperature": requested_temperature,
+                "max_tokens": requested_max_tokens,
+            },
+        )
+
+        async def request_stream(request_messages):
+            return await self.client.chat.completions.create(
+                model=self.model,
+                messages=request_messages,
+                stream=True,
+                **effective_parameters,
+            )
+
+        content_parts: list[str] = []
+        finish_reason = None
+        stream = await request_stream(api_messages)
+        async for chunk in stream:
+            choices = getattr(chunk, "choices", None) or []
+            if not choices:
+                continue
+            choice = choices[0]
+            delta = getattr(getattr(choice, "delta", None), "content", None)
+            if delta:
+                content_parts.append(delta)
+                yield {"type": "token", "content": delta}
+            if getattr(choice, "finish_reason", None) is not None:
+                finish_reason = choice.finish_reason
+
+        if not "".join(content_parts).strip():
+            retry_messages = [
+                *api_messages,
+                {
+                    "role": "user",
+                    "content": (
+                        "Your previous response was empty. Provide a substantive "
+                        "final answer now. / 之前的回复为空，请立即给出完整回答。"
+                    ),
+                },
+            ]
+            stream = await request_stream(retry_messages)
+            async for chunk in stream:
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue
+                choice = choices[0]
+                delta = getattr(getattr(choice, "delta", None), "content", None)
+                if delta:
+                    content_parts.append(delta)
+                    yield {"type": "token", "content": delta}
+                if getattr(choice, "finish_reason", None) is not None:
+                    finish_reason = choice.finish_reason
+
+        content = "".join(content_parts).strip()
+        if not content:
+            raise RuntimeError(
+                f"{self.name} returned an empty response.\n{self.name} 返回了空回复。"
+            )
+
+        print(f"Provider: {self.name}")
+        print(f"Model: {self.model}")
+        print(f"Finish Reason: {finish_reason}")
+        yield {
+            "type": "done",
+            "content": content,
+            "finish_reason": finish_reason,
+            "truncated": finish_reason == "length",
+        }
 
     async def generate_stream(
         self,
         messages: list[ChatMessage],
         discussion_style: str = "meeting",
     ):
+        content = ""
+        metadata = {}
+        async for event in self.stream_chat(messages, discussion_style):
+            if event["type"] == "token":
+                content += event["content"]
+            else:
+                metadata = event
 
-        """
-        Temporary streaming fallback.
-
-        Real token streaming will be implemented later.
-        """
-
-        response = await self.generate(
-            messages,
-            discussion_style,
+        yield ChatMessage(
+            role="assistant",
+            speaker=self.name,
+            content=content,
+            truncated=metadata.get("truncated", False),
+            finish_reason=metadata.get("finish_reason"),
         )
-
-
-        yield response
 
 
 
@@ -372,14 +478,10 @@ class OpenAICompatibleProvider(AIProvider):
         ]
 
         if max_tokens is None:
-            response_length = getattr(self, "response_length", "normal")
-            max_tokens = TOKEN_LIMITS.get(
-                response_length,
-                TOKEN_LIMITS["normal"],
-            )
+            max_tokens = self._configured_max_tokens()
         api_messages.append({
             "role": "system",
-            "content": self._response_budget_instruction(max_tokens),
+            "content": self._response_style_instruction(),
         })
 
 
@@ -430,38 +532,15 @@ class OpenAICompatibleProvider(AIProvider):
 
         return api_messages
 
-    @staticmethod
-    def _response_budget_instruction(max_tokens: int) -> str:
-        if max_tokens <= 500:
-            return (
-                f"You have a strict response budget of {max_tokens} tokens.\n"
-                "Before answering:\n"
-                "- Identify your main conclusion.\n"
-                "- Select only the strongest arguments.\n"
-                "- Avoid unnecessary background explanation.\n"
-                "- Express your complete viewpoint before reaching the limit.\n"
-                "Prioritize completeness over length."
-            )
-        if max_tokens <= 1500:
-            return (
-                f"You have a response budget of {max_tokens} tokens.\n"
-                "Provide a complete but focused analysis.\n"
-                "Structure:\n"
-                "- Main conclusion\n"
-                "- Key reasoning\n"
-                "- Important counterpoints\n"
-                "Avoid repeating previous discussion."
-            )
-        return (
-            f"You have a response budget of {max_tokens} tokens.\n"
-            "Provide a detailed analysis.\n"
-            "Include:\n"
-            "- Main position\n"
-            "- Supporting reasoning\n"
-            "- Counterarguments when useful\n"
-            "- Final conclusion\n"
-            "Avoid unnecessary introductions."
-        )
+    def _response_style_instruction(self) -> str:
+        style = getattr(self, "response_style", "normal")
+        instructions = [
+            STYLE_CONFIG[style]["instruction"],
+            COMPLETENESS_INSTRUCTION,
+        ]
+        if self._is_kimi_model():
+            instructions.append(KIMI_COMPLETENESS_INSTRUCTION)
+        return "\n".join(instructions)
 
 
 

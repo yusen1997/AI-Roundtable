@@ -110,9 +110,14 @@ function statusLabel(status) {
       <span class="spinner" /><span>Starting discussion...<br />正在开始讨论……</span>
     </div>
 
-    <article v-for="(turn, index) in turns" :key="`${turn.round_number}-${turn.speaker}-${index}`" class="turn" :class="{ 'summary-turn': turn.speaker === moderatorName }">
-      <div class="turn-header"><strong>{{ turn.speaker === moderatorName ? `${turn.speaker} · Moderator Summary / 主持人总结` : turn.speaker }}</strong><span>Round {{ turn.round_number }} / 第{{ turn.round_number }}轮 · {{ statusLabel(turn.status) }}</span></div>
+    <article v-for="(turn, index) in turns" :key="`${turn.round_number}-${turn.speaker}-${index}`" class="turn" :class="{ 'summary-turn': turn.is_summary || turn.speaker === moderatorName }">
+      <div v-if="turn.is_summary || turn.speaker === moderatorName" class="turn-header summary-header">
+        <strong>Round {{ turn.round_number }} Summary<br /><small>第{{ turn.round_number }}轮会议总结</small></strong>
+        <span>Moderator / 主持人：{{ turn.speaker }}<br />{{ statusLabel(turn.status) }}</span>
+      </div>
+      <div v-else class="turn-header"><strong>{{ turn.speaker }}</strong><span>Round {{ turn.round_number }} / 第{{ turn.round_number }}轮 · {{ statusLabel(turn.status) }}</span></div>
       <p v-if="turn.message">{{ turn.message.content }}</p>
+      <p v-if="turn.truncated || turn.message?.truncated" class="truncated-notice">回答达到长度限制，已停止生成</p>
       <p v-else-if="turn.error" class="turn-error">{{ turn.error }}</p>
     </article>
 
@@ -130,7 +135,9 @@ function statusLabel(status) {
 .history-actions { display: flex; flex-wrap: wrap; gap: 10px; }.history-actions button { padding: 9px 14px; border: 1px solid #c7d3e5; border-radius: 9px; background: #fff; color: #1d4ed8; font: inherit; font-weight: 700; line-height: 1.25; cursor: pointer; }.history-actions button span { color: #667085; font-size: 12px; }.history-actions .continue-button { background: #f5f7fa; color: #475467; }.history-state, .history-error { margin: 0; padding: 11px 13px; border-radius: 8px; font-size: 13px; line-height: 1.55; }.history-state { background: #eff6ff; color: #1e40af; }.history-error { background: #fef2f2; color: #b42318; white-space: pre-line; }
 .stream-status { display: flex; gap: 10px; align-items: center; padding: 13px 14px; border: 1px solid #bfdbfe; border-radius: 9px; background: #eff6ff; color: #1e40af; }.spinner { width: 17px; height: 17px; flex: 0 0 auto; border: 2px solid #93c5fd; border-top-color: #2563eb; border-radius: 50%; animation: spin .8s linear infinite; }
 .turn { padding: 18px; border: 1px solid #dce1e8; border-radius: 11px; background: #fafafa; }.turn-header { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 12px; }.turn-header span { color: #667085; font-size: 13px; white-space: pre-line; text-align: right; }.turn p { margin: 0; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }.turn-error { color: #b42318; }.completed-message { color: #667085; font-size: 13px; text-align: center; line-height: 1.55; }
+.turn .truncated-notice { margin-top: 10px; color: #b45309; font-size: 13px; font-weight: 700; }
 .summary-turn { border-color: #b9a7e8; background: #faf7ff; }
+.summary-header strong { color: #6941c6; font-size: 17px; }.summary-header strong small { color: #7f6aa8; font-size: 12px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 650px) { .panel { padding: 20px 16px; }.turn-header { flex-direction: column; gap: 6px; }.turn-header span { text-align: left; } }
 </style>

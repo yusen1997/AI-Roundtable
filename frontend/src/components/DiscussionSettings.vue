@@ -1,7 +1,7 @@
 <script setup>
 const rounds = defineModel("rounds", { required: true });
 const discussionStyle = defineModel("discussionStyle", { required: true });
-const responseLength = defineModel("responseLength", { required: true });
+const responseStyle = defineModel("responseStyle", { required: true });
 
 defineProps({
   disabled: { type: Boolean, default: false },
@@ -15,12 +15,12 @@ defineProps({
       <input id="rounds" v-model.number="rounds" type="number" min="1" max="10" :disabled="disabled" />
     </div>
 
-    <div class="field answer-length-field">
-      <label>Answer Length<br /><span>回答长度</span></label>
-      <div class="length-list">
-        <label><input v-model="responseLength" type="radio" value="short" :disabled="disabled" /><span><strong>Short / 简短</strong><small>Up to 500 tokens</small></span></label>
-        <label><input v-model="responseLength" type="radio" value="normal" :disabled="disabled" /><span><strong>Normal / 标准</strong><small>Up to 1500 tokens</small></span></label>
-        <label><input v-model="responseLength" type="radio" value="detailed" :disabled="disabled" /><span><strong>Detailed / 详细</strong><small>Up to 2500 tokens</small></span></label>
+    <div class="field response-style-field">
+      <label>Response Style<br /><span>回复风格</span></label>
+      <div class="response-style-list">
+        <label><input v-model="responseStyle" type="radio" value="short" :disabled="disabled" /><span><strong>Short / 简洁</strong><small>用最精简的文字回答，只保留核心观点。</small></span></label>
+        <label><input v-model="responseStyle" type="radio" value="normal" :disabled="disabled" /><span><strong>Normal / 标准</strong><small>正常回复，提供清晰观点和必要解释。</small></span></label>
+        <label><input v-model="responseStyle" type="radio" value="detailed" :disabled="disabled" /><span><strong>Detailed / 详细</strong><small>深入分析问题，提供完整推理、背景和案例。</small></span></label>
       </div>
     </div>
 
@@ -57,6 +57,6 @@ input:focus { border-color: #2563eb; outline: 3px solid rgb(37 99 235 / 12%); }
 .style-option:has(input:checked) { border-color: #7ea3f5; background: #f4f7ff; }
 .style-option span { display: grid; gap: 5px; color: #172033; line-height: 1.35; }
 .style-option small { color: #667085; }
-.answer-length-field { grid-column: 1 / -1; }.length-list { display: flex; flex-wrap: wrap; gap: 10px; }.length-list label { display: flex; gap: 8px; align-items: center; min-width: 180px; padding: 10px 12px; border: 1px solid #dce1e8; border-radius: 9px; cursor: pointer; }.length-list label:has(input:checked) { border-color: #7ea3f5; background: #f4f7ff; }.length-list span { display: grid; gap: 2px; }.length-list small { color: #667085; }
-@media (max-width: 650px) { .settings-grid, .style-list { grid-template-columns: 1fr; } }
+.response-style-field { grid-column: 1 / -1; }.response-style-list { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }.response-style-list label { display: flex; gap: 8px; align-items: flex-start; padding: 12px; border: 1px solid #dce1e8; border-radius: 9px; cursor: pointer; }.response-style-list label:has(input:checked) { border-color: #7ea3f5; background: #f4f7ff; }.response-style-list span { display: grid; gap: 5px; line-height: 1.4; }.response-style-list small { color: #667085; }
+@media (max-width: 650px) { .settings-grid, .style-list, .response-style-list { grid-template-columns: 1fr; } }
 </style>

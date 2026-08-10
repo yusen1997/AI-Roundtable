@@ -59,3 +59,20 @@ class AIProvider(ABC):
 
 
         yield response
+
+    async def stream_chat(
+        self,
+        messages: list[ChatMessage],
+        discussion_style: str = "meeting",
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ):
+        """Token stream interface with a safe fallback for non-stream providers."""
+        response = await self.generate(messages, discussion_style=discussion_style)
+        yield {"type": "token", "content": response.content}
+        yield {
+            "type": "done",
+            "content": response.content,
+            "finish_reason": response.finish_reason,
+            "truncated": response.truncated,
+        }

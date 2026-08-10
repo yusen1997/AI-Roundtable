@@ -1,12 +1,14 @@
 <script setup>
-import { computed, ref } from "vue";
-import { assignModerator, insertBeforeModerator } from "../utils/participantOrder.js";
+import { computed, ref, watch } from "vue";
+import { assignModerator, ensureModeratorLast, insertBeforeModerator } from "../utils/participantOrder.js";
 
 const PERSONA_OPTIONS = [
   { value: "analyst", label: "Analyst / 分析师" },
   { value: "debater", label: "Debater / 辩论者" },
   { value: "creative", label: "Creative / 创意者" },
   { value: "teacher", label: "Teacher / 教授" },
+  { value: "researcher", label: "Researcher / 研究员" },
+  { value: "strategist", label: "Strategist / 战略家" },
   { value: "moderator", label: "Moderator / 主持人" },
 ];
 
@@ -21,6 +23,12 @@ const draggedModelId = ref("");
 const dragOverIndex = ref(null);
 const assignedModelIds = computed(
   () => new Set(participants.value.map((participant) => participant.modelId).filter(Boolean)),
+);
+
+watch(
+  participants,
+  (value) => ensureModeratorLast(value),
+  { deep: true, immediate: true },
 );
 
 function modelById(modelId) {
@@ -65,14 +73,6 @@ function dropModel(index) {
   if (!modelId || props.disabled) return;
 
   const target = participants.value[index];
-  const previousIndex = participants.value.findIndex(
-    (participant) => participant.modelId === modelId,
-  );
-
-  if (previousIndex >= 0 && previousIndex !== index) {
-    participants.value[previousIndex].modelId = target.modelId;
-  }
-
   target.modelId = modelId;
   stopDragging();
 }
@@ -102,7 +102,9 @@ function setPersonaType(index, personaType) {
 }
 
 function removeParticipant(index) {
-  if (!props.disabled && participants.value.length > 1) participants.value.splice(index, 1);
+  if (props.disabled || participants.value.length <= 1) return;
+  participants.value.splice(index, 1);
+  ensureModeratorLast(participants.value);
 }
 
 function removeModel(index) {
@@ -140,7 +142,7 @@ function removeModel(index) {
             <h3>{{ modelById(participant.modelId)?.name || "Unassigned / 未分配" }}</h3>
             <label class="persona-field">
               <span>Persona / 角色模板</span>
-              <select :value="participant.personaType || 'analyst'" :disabled="disabled" @change="setPersonaType(index, $event.target.value)">
+              <select :value="participant.personaType || 'analyst'" :disabled="disabled || participant.personaType === 'moderator'" @change="setPersonaType(index, $event.target.value)">
                 <option v-for="option in PERSONA_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
               </select>
             </label>
@@ -178,7 +180,7 @@ function removeModel(index) {
             <span v-else class="drop-hint">Drop a model here<br />拖拽模型到这里</span>
           </div>
 
-          <button type="button" class="remove-row" aria-label="Delete seat / 删除席位" :disabled="disabled || participants.length === 1" @click="removeParticipant(index)">×</button>
+          <button type="button" class="remove-row" aria-label="Delete seat / 删除席位" :disabled="disabled || participants.length === 1 || participant.personaType === 'moderator'" @click="removeParticipant(index)">×</button>
         </article>
       </div>
 

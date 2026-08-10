@@ -2,7 +2,7 @@ import json
 from contextlib import closing
 
 from app.database.database import get_connection, initialize_database
-from app.models.session import Session, SessionMessage, utc_now
+from app.models.session import RoundSummary, Session, SessionMessage, utc_now
 
 
 def create_session(session: Session) -> Session:
@@ -14,8 +14,9 @@ def create_session(session: Session) -> Session:
             connection.execute(
             """
             INSERT INTO sessions (
-                id, mode, topic, participants, summary, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                id, mode, topic, participants, summary, round_summaries,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 session.id,
@@ -23,6 +24,10 @@ def create_session(session: Session) -> Session:
                 session.title,
                 json.dumps(session.participants, ensure_ascii=False),
                 session.summary,
+                json.dumps(
+                    [summary.model_dump(mode="json") for summary in session.round_summaries],
+                    ensure_ascii=False,
+                ),
                 timestamp,
                 timestamp,
             ),
@@ -45,6 +50,7 @@ def get_session(session_id: str) -> Session | None:
         title=row["topic"],
         participants=json.loads(row["participants"]),
         summary=row["summary"],
+        round_summaries=json.loads(row["round_summaries"] or "[]"),
         created_at=row["created_at"],
     )
 
@@ -61,6 +67,36 @@ def save_session_summary(session_id: str, summary: str) -> None:
                 raise ValueError("Session not found.\n未找到该会话。")
 
 
+def save_round_summary(session_id: str, summary: RoundSummary) -> None:
+    session = get_session(session_id)
+    if session is None:
+        raise ValueError("Session not found.\n未找到该会话。")
+    summaries = [
+        item for item in session.round_summaries
+        if item.round_number != summary.round_number
+    ]
+    summaries.append(summary)
+    summaries.sort(key=lambda item: item.round_number)
+    with closing(get_connection()) as connection:
+        with connection:
+            connection.execute(
+                """
+                UPDATE sessions
+                SET summary = ?, round_summaries = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    summary.content,
+                    json.dumps(
+                        [item.model_dump(mode="json") for item in summaries],
+                        ensure_ascii=False,
+                    ),
+                    utc_now().isoformat(),
+                    session_id,
+                ),
+            )
+
+
 def save_message(message: SessionMessage) -> SessionMessage:
     initialize_database()
     if get_session(message.session_id) is None:
@@ -75,8 +111,8 @@ def save_message(message: SessionMessage) -> SessionMessage:
             """
             INSERT INTO messages (
                 session_id, role, speaker, content, message_type,
-                mentions, round_number, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                mentions, round_number, truncated, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 message.session_id,
@@ -87,6 +123,7 @@ def save_message(message: SessionMessage) -> SessionMessage:
                 json.dumps(message.mentions, ensure_ascii=False)
                 if message.mentions is not None else None,
                 message.round_number,
+                int(message.truncated),
                 message.timestamp.isoformat(),
             ),
             )
@@ -113,6 +150,7 @@ def get_messages(session_id: str) -> list[SessionMessage]:
             message_type=row["message_type"],
             mentions=json.loads(row["mentions"]) if row["mentions"] else None,
             round_number=row["round_number"],
+            truncated=bool(row["truncated"]),
             timestamp=row["created_at"],
         )
         for row in rows

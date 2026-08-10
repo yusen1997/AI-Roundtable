@@ -36,7 +36,7 @@ def create_provider(
     provider_name = registry_entry["name"]
     persona_prompt = build_persona_prompt(
         model_name=provider_name,
-        persona_type=participant.persona_type,
+        persona_type=participant.persona_id or participant.persona_type,
         custom_instruction=participant.custom_instruction,
     )
 
@@ -58,6 +58,7 @@ def create_provider(
         connection["model_env"],
         connection["default_model"],
     )
+    max_tokens = participant.max_tokens
     if model_id == "qwen":
         print(f"Qwen API key exists: {bool(api_key)}")
 
@@ -68,6 +69,7 @@ def create_provider(
         base_url=base_url,
         model=provider_model,
         temperature=temperature,
+        max_tokens=max_tokens,
     )
     provider.persona_type = participant.persona_type
     return provider

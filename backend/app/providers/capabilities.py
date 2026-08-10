@@ -7,12 +7,14 @@ MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
             "mode": "fixed",
             "value": 1.0,
         },
+        "max_tokens": {"mode": "variable", "default": 2000, "min": 500, "max": 5000},
     },
     "moonshot": {
         "temperature": {
             "mode": "fixed",
             "value": 1.0,
         },
+        "max_tokens": {"mode": "variable", "default": 2000, "min": 500, "max": 5000},
     },
     "deepseek": {
         "temperature": {
@@ -21,6 +23,7 @@ MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
             "min": 0.0,
             "max": 1.5,
         },
+        "max_tokens": {"mode": "variable", "default": 1500, "min": 500, "max": 8000},
     },
     "doubao": {
         "temperature": {
@@ -30,6 +33,7 @@ MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
             "min": 0.0,
             "max": 1.0,
         },
+        "max_tokens": {"mode": "variable", "default": 2000, "min": 500, "max": 8000},
     },
     "qwen": {
         "temperature": {
@@ -39,6 +43,7 @@ MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
             "min": 0.0,
             "max": 2.0,
         },
+        "max_tokens": {"mode": "variable", "default": 1500, "min": 500, "max": 8000},
     },
 }
 
@@ -91,9 +96,14 @@ def adapt_request_parameters(
                 "max": temperature.get("max"),
             }
         else:
-            rule = capabilities.get("parameter_rules", {}).get(
-                parameter_name,
-                {"type": "variable"},
+            capability = capabilities.get(parameter_name, {})
+            rule = {
+                "type": capability.get("mode", "variable"),
+                "value": capability.get("value"),
+                "min": capability.get("min"),
+                "max": capability.get("max"),
+            } if capability else capabilities.get("parameter_rules", {}).get(
+                parameter_name, {"type": "variable"}
             )
         rule_type = rule.get("type", "variable")
 

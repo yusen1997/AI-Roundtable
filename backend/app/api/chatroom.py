@@ -135,6 +135,10 @@ async def stream_chatroom_message(
                     else None
                 ),
             }
-            yield json.dumps(payload, ensure_ascii=False) + "\n"
+            yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
 
-    return StreamingResponse(events(), media_type="application/x-ndjson")
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

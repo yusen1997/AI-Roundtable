@@ -77,6 +77,7 @@ function timestampLabel(timestamp) {
           <span v-else>{{ message.message_type || 'Message' }}</span>
         </div>
         <p>{{ message.content }}</p>
+        <p v-if="message.truncated" class="truncated-notice">回答达到长度限制，已停止生成</p>
       </article>
     </div>
   </section>
@@ -98,6 +99,7 @@ h3 { margin: 7px 0 0; color: #172033; font-size: 20px; line-height: 1.4; }
 .message-meta { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 9px; color: #172033; }
 .message-meta span { color: #667085; font-size: 12px; }
 .history-message p { margin: 0; color: #344054; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.history-message .truncated-notice { margin-top: 8px; color: #b45309; font-size: 13px; font-weight: 700; }
 .group-chat-list { gap: 15px; }.group-chat-list .history-message { width: min(78%, 720px); }.group-chat-list .user-bubble { justify-self: end; border-color: #b8cdf8; background: #eaf2ff; }.group-chat-list .ai-bubble { justify-self: start; background: #fff; }.group-chat-list .user-bubble .message-meta { flex-direction: row; }.group-chat-list .message-meta strong { color: #1d4ed8; }
 @media (max-width: 600px) { header, .message-meta { flex-direction: column; }.mode-badge { align-self: flex-start; } }
 </style>

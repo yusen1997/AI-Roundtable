@@ -103,7 +103,7 @@ async function sendMessage() {
   try {
     const response = await fetch(`${API_BASE_URL}/api/chatroom/${sessionId.value}/message/stream`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
       body: JSON.stringify({ message: cleanMessage }),
     });
     if (!response.ok) throw new Error(await responseError(response));
@@ -116,17 +116,62 @@ async function sendMessage() {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        const event = JSON.parse(line);
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? "";
+      for (const frame of frames) {
+        const data = frame.split(/\r?\n/)
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart()).join("\n").trim();
+        if (!data) continue;
+        const event = JSON.parse(data);
         if (event.type === "status") thinkingSpeaker.value = event.speaker;
-        if (event.type === "message" && event.message) {
-          messages.value.push(event.message);
+        if (event.type === "token") {
+          let streamingMessage = messages.value.findLast(
+            (item) => item._streaming && item.speaker === event.speaker,
+          );
+          if (!streamingMessage) {
+            streamingMessage = {
+              session_id: sessionId.value,
+              speaker: event.speaker,
+              role: "assistant",
+              content: "",
+              round_number: null,
+              message_type: "chat",
+              timestamp: new Date().toISOString(),
+              _streaming: true,
+            };
+            messages.value.push(streamingMessage);
+          }
+          streamingMessage.content += event.content || "";
+          await nextTick();
+        }
+        if (event.type === "done" && event.message) {
+          const index = messages.value.findIndex(
+            (item) => item._streaming && item.speaker === event.speaker,
+          );
+          if (index >= 0) messages.value.splice(index, 1, event.message);
+          else messages.value.push(event.message);
           thinkingSpeaker.value = "";
           await nextTick();
         }
+        if (event.type === "error") {
+          const index = messages.value.findIndex(
+            (item) => item._streaming && item.speaker === event.speaker,
+          );
+          if (index >= 0 && !messages.value[index].content) messages.value.splice(index, 1);
+          errorMessage.value = `${event.speaker}: ${event.message}`;
+          thinkingSpeaker.value = "";
+        }
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const data = buffer.split(/\r?\n/)
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trimStart()).join("\n").trim();
+      if (data) {
+        const event = JSON.parse(data);
+        if (event.type === "done" && event.message) messages.value.push(event.message);
       }
     }
   } catch (error) {
@@ -164,8 +209,7 @@ async function sendMessage() {
               <h2>{{ modelMetadata(participant).name || participant.model }}</h2>
               <dl>
                 <div><dt>Model / 模型</dt><dd>{{ participant.model }}</dd></div>
-                <div><dt>Role / 角色</dt><dd>{{ participant.persona?.role || 'AI Participant' }}</dd></div>
-                <div><dt>Personality / 人格</dt><dd>{{ participant.persona?.personality || 'General AI assistant' }}</dd></div>
+                <div><dt>Persona / 角色</dt><dd>{{ participant.persona_id || participant.persona_type || 'analyst' }}</dd></div>
                 <div><dt>Requested T / 请求温度</dt><dd>{{ Number(participant.temperature ?? 0.7).toFixed(1) }}</dd></div>
                 <div><dt>Actual T / 实际温度</dt><dd>{{ Number(actualTemperature(participant)).toFixed(1) }}</dd></div>
               </dl>

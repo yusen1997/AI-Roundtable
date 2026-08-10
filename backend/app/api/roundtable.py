@@ -8,7 +8,7 @@ from app.database.memory import save_discussion
 from app.database.session_memory import (
     create_session,
     save_message,
-    save_session_summary,
+    save_round_summary,
 )
 
 from app.models.chat import (
@@ -18,7 +18,7 @@ from app.models.chat import (
 )
 
 from app.models.discussion import Discussion
-from app.models.session import Session, SessionMessage
+from app.models.session import RoundSummary, Session, SessionMessage
 
 from app.orchestrator.roundtable import (
     RoundtableOrchestrator,
@@ -78,10 +78,17 @@ def save_completed_turn(
             content=turn.message.content,
             round_number=turn.round_number,
             message_type="summary" if is_summary else "discussion",
+            truncated=turn.truncated,
         )
     )
     if is_summary:
-        save_session_summary(session_id, turn.message.content)
+        save_round_summary(
+            session_id,
+            RoundSummary(
+                round_number=turn.round_number,
+                content=turn.message.content,
+            ),
+        )
 
 
 def build_roundtable_orchestrator(
@@ -92,7 +99,7 @@ def build_roundtable_orchestrator(
     moderator_provider = None
     for participant in request.participants:
         provider = create_provider(participant)
-        provider.response_length = request.response_length
+        provider.response_style = request.response_style
         if participant.persona_type == "moderator":
             moderator_provider = provider
         else:
@@ -149,6 +156,7 @@ async def run_roundtable(
         ],
         rounds=request.rounds,
         turns=turns,
+        round_summaries=session.round_summaries,
     )
 
     save_discussion(
@@ -187,12 +195,17 @@ async def stream_roundtable(
             RoundtableTurn
         ] = []
 
+        yield "data: " + json.dumps(
+            {"type": "discussion_started", "discussion_id": discussion_id},
+            ensure_ascii=False,
+        ) + "\n\n"
+
         async for event in orchestrator.stream(
             topic=request.topic,
             rounds=request.rounds,
         ):
 
-            if event["type"] == "turn":
+            if event["type"] in {"done", "summary", "error"}:
 
                 turn = event["turn"]
 
@@ -200,15 +213,16 @@ async def stream_roundtable(
                     turn
                 )
 
-                save_completed_turn(
-                    discussion_id,
-                    turn,
-                    is_summary=turn.speaker == moderator_name,
-                )
+                if event["type"] in {"done", "summary"}:
+                    save_completed_turn(
+                        discussion_id,
+                        turn,
+                        is_summary=event["type"] == "summary",
+                    )
 
                 payload = {
-                    "type": "turn",
-                    "turn": turn.model_dump(),
+                    **event,
+                    "turn": turn.model_dump(mode="json"),
                 }
 
             else:
@@ -216,11 +230,12 @@ async def stream_roundtable(
                 payload = event
 
             yield (
-                json.dumps(
+                "data: "
+                + json.dumps(
                     payload,
                     ensure_ascii=False,
                 )
-                + "\n"
+                + "\n\n"
             )
 
         discussion = Discussion(
@@ -232,6 +247,7 @@ async def stream_roundtable(
             ],
             rounds=request.rounds,
             turns=completed_turns,
+            round_summaries=session.round_summaries,
         )
 
         save_discussion(
@@ -239,17 +255,19 @@ async def stream_roundtable(
         )
 
         yield (
-            json.dumps(
+            "data: "
+            + json.dumps(
                 {
                     "type": "discussion_completed",
                     "discussion_id": discussion_id,
                 },
                 ensure_ascii=False,
             )
-            + "\n"
+            + "\n\n"
         )
 
     return StreamingResponse(
         event_generator(),
-        media_type="application/x-ndjson",
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

@@ -6,7 +6,7 @@ from app.models.chat import (
 )
 
 from app.providers.base import AIProvider
-from app.models.session import Session
+from app.models.session import RoundSummary, Session
 from app.services.context_builder import build_context
 
 
@@ -161,12 +161,13 @@ class RoundtableOrchestrator:
                         self.session,
                         current_round_messages,
                         original_topic=topic,
+                        include_previous_summary=False,
                     ),
                     turn=turn,
                     round_number=round_number,
                 )
                 if turn.message is not None:
-                    self.session.summary = turn.message.content
+                    self._record_round_summary(round_number, turn.message.content)
 
 
 
@@ -224,26 +225,21 @@ class RoundtableOrchestrator:
 
 
 
-                await self._execute_turn(
-                    provider=provider,
-                    messages=(
+                turn_messages = (
                         build_context(
                             self.session,
                             current_round_messages,
                             original_topic=topic,
                         )
                         if self.moderator_provider else messages
-                    ),
+                )
+                async for event in self._stream_turn(
+                    provider=provider,
+                    messages=turn_messages,
                     turn=turn,
                     round_number=round_number,
-                )
-
-
-
-                yield {
-                    "type": "turn",
-                    "turn": turn,
-                }
+                ):
+                    yield event
 
                 if turn.message is not None and self.moderator_provider:
                     current_round_messages.append(turn.message)
@@ -262,19 +258,110 @@ class RoundtableOrchestrator:
                     "speaker": moderator.name,
                     "status": "generating",
                 }
-                await self._execute_turn(
-                    provider=moderator,
-                    messages=build_context(
+                moderator_messages = build_context(
                         self.session,
                         current_round_messages,
                         original_topic=topic,
-                    ),
+                        include_previous_summary=False,
+                )
+                async for event in self._stream_turn(
+                    provider=moderator,
+                    messages=moderator_messages,
                     turn=turn,
                     round_number=round_number,
-                )
+                ):
+                    if event["type"] == "done" and turn.message is not None:
+                        yield {
+                            "type": "summary",
+                            "round": round_number,
+                            "round_number": round_number,
+                            "speaker": moderator.name,
+                            "content": turn.message.content,
+                            "turn": turn,
+                        }
+                    else:
+                        yield event
                 if turn.message is not None:
-                    self.session.summary = turn.message.content
-                yield {"type": "turn", "turn": turn}
+                    self._record_round_summary(round_number, turn.message.content)
+
+    def _record_round_summary(self, round_number: int, content: str) -> None:
+        summary = RoundSummary(round_number=round_number, content=content)
+        self.session.summary = content
+        self.session.round_summaries = [
+            existing
+            for existing in self.session.round_summaries
+            if existing.round_number != round_number
+        ]
+        self.session.round_summaries.append(summary)
+        self.session.round_summaries.sort(key=lambda item: item.round_number)
+
+    async def _stream_turn(
+        self,
+        provider: AIProvider,
+        messages: list[ChatMessage],
+        turn: RoundtableTurn,
+        round_number: int,
+    ):
+        turn.status = "generating"
+        content_parts: list[str] = []
+        metadata: dict = {}
+        try:
+            async with asyncio.timeout(self.turn_timeout_seconds):
+                async for event in provider.stream_chat(
+                    messages,
+                    discussion_style=self.discussion_style,
+                ):
+                    if event["type"] == "token":
+                        content_parts.append(event["content"])
+                        yield {
+                            "type": "token",
+                            "round_number": round_number,
+                            "speaker": provider.name,
+                            "content": event["content"],
+                        }
+                    elif event["type"] == "done":
+                        metadata = event
+
+            content = "".join(content_parts).strip()
+            if not content:
+                raise RuntimeError(
+                    f"{provider.name} returned an empty response.\n"
+                    f"{provider.name} 返回了空回复。"
+                )
+            reply = ChatMessage(
+                role="assistant",
+                speaker=provider.name,
+                content=content,
+                round_number=round_number,
+                truncated=metadata.get("truncated", False),
+                finish_reason=metadata.get("finish_reason"),
+            )
+            turn.message = reply
+            turn.status = "completed"
+            turn.truncated = reply.truncated
+            messages.append(reply)
+            yield {"type": "done", "speaker": provider.name, "turn": turn}
+        except TimeoutError:
+            turn.status = "timed_out"
+            turn.error = (
+                f"{provider.name} exceeded the {self.turn_timeout_seconds}-second timeout.\n"
+                f"{provider.name} 超过了{self.turn_timeout_seconds}秒的响应时限。"
+            )
+            yield {
+                "type": "error",
+                "speaker": provider.name,
+                "message": turn.error,
+                "turn": turn,
+            }
+        except Exception as error:
+            turn.status = "failed"
+            turn.error = str(error)
+            yield {
+                "type": "error",
+                "speaker": provider.name,
+                "message": turn.error,
+                "turn": turn,
+            }
 
 
 
@@ -325,6 +412,7 @@ class RoundtableOrchestrator:
                 turn.message = reply
 
                 turn.status = "completed"
+                turn.truncated = reply.truncated
 
 
 

@@ -54,7 +54,7 @@ class ChatRoomOrchestrator:
     ) -> list[SessionMessage]:
         generated_messages: list[SessionMessage] = []
         async for event in self.run_events(user_message):
-            if event["type"] == "message":
+            if event["type"] == "done":
                 generated_messages.append(event["message"])
         return generated_messages
 
@@ -92,24 +92,48 @@ class ChatRoomOrchestrator:
                 "speaker": provider.name,
                 "status": "thinking",
             }
-            reply = await provider.generate(
-                self._session_history(
-                    get_messages(self.session.id)
-                ),
-                discussion_style="meeting",
-            )
-            saved_reply = save_message(
-                SessionMessage(
-                    session_id=self.session.id,
-                    speaker=provider.name,
-                    role="assistant",
-                    content=reply.content,
-                    round_number=None,
-                    message_type="chat",
+            content_parts: list[str] = []
+            metadata: dict = {}
+            try:
+                async for event in provider.stream_chat(
+                    self._session_history(get_messages(self.session.id)),
+                    discussion_style="meeting",
+                ):
+                    if event["type"] == "token":
+                        content_parts.append(event["content"])
+                        yield {
+                            "type": "token",
+                            "speaker": provider.name,
+                            "content": event["content"],
+                        }
+                    elif event["type"] == "done":
+                        metadata = event
+
+                content = "".join(content_parts).strip()
+                if not content:
+                    raise RuntimeError(
+                        f"{provider.name} returned an empty response."
+                    )
+                saved_reply = save_message(
+                    SessionMessage(
+                        session_id=self.session.id,
+                        speaker=provider.name,
+                        role="assistant",
+                        content=content,
+                        round_number=None,
+                        message_type="chat",
+                        truncated=metadata.get("truncated", False),
+                    )
                 )
-            )
-            yield {
-                "type": "message",
-                "speaker": provider.name,
-                "message": saved_reply,
-            }
+                yield {
+                    "type": "done",
+                    "speaker": provider.name,
+                    "message": saved_reply,
+                    "truncated": saved_reply.truncated,
+                }
+            except Exception as error:
+                yield {
+                    "type": "error",
+                    "speaker": provider.name,
+                    "message": str(error),
+                }

@@ -36,12 +36,12 @@ from app.api.models import get_models
 from app.orchestrator.roundtable import RoundtableOrchestrator
 from app.providers.fake import FakeProvider
 from app.providers.factory import create_provider
-from app.providers.openai_compatible import (
-    MAX_OUTPUT_TOKENS,
-    TOKEN_LIMITS,
-    OpenAICompatibleProvider,
-)
+from app.providers.openai_compatible import OpenAICompatibleProvider
 from app.providers.capabilities import get_model_capabilities
+from app.providers.response_styles import (
+    KIMI_COMPLETENESS_INSTRUCTION,
+    STYLE_CONFIG,
+)
 from app.utils.mention import parse_mentions
 from app.database.database import initialize_database
 from app.services.context_builder import build_context, estimate_context_tokens
@@ -56,6 +56,21 @@ class FakeCompletions:
         self.calls.append(kwargs)
         index = min(len(self.calls) - 1, len(self.responses) - 1)
         content, finish_reason = self.responses[index]
+        if kwargs.get("stream"):
+            midpoint = max(1, len(content) // 2)
+            chunks = [content[:midpoint], content[midpoint:]] if content else []
+
+            async def iterator():
+                for part in chunks:
+                    if part:
+                        yield SimpleNamespace(choices=[SimpleNamespace(
+                            delta=SimpleNamespace(content=part), finish_reason=None,
+                        )])
+                yield SimpleNamespace(choices=[SimpleNamespace(
+                    delta=SimpleNamespace(content=None), finish_reason=finish_reason,
+                )])
+
+            return iterator()
         return SimpleNamespace(
             choices=[
                 SimpleNamespace(
@@ -112,6 +127,14 @@ class RecordingProvider:
 
 
 class RoundtableTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def parse_sse(chunks):
+        raw = "".join(chunks)
+        return [
+            json.loads(frame.split("data:", 1)[1].strip())
+            for frame in raw.split("\n\n")
+            if frame.strip().startswith("data:")
+        ]
     def test_only_one_moderator_is_allowed(self):
         with self.assertRaises(ValueError):
             RoundtableRequest(
@@ -121,6 +144,27 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
                     {"model": "qwen", "persona_type": "moderator"},
                 ],
             )
+
+    def test_moderator_is_required_and_always_moved_to_last_seat(self):
+        automatic = RoundtableRequest(
+            topic="Automatic moderator",
+            participants=[{"model": "deepseek"}, {"model": "kimi"}],
+        )
+        self.assertEqual(automatic.participants[-1].persona_type, "moderator")
+
+        reordered = RoundtableRequest(
+            topic="Reordered moderator",
+            participants=[
+                {"model": "deepseek", "persona_type": "moderator"},
+                {"model": "kimi"},
+                {"model": "qwen"},
+            ],
+        )
+        self.assertEqual(
+            [participant.model for participant in reordered.participants],
+            ["kimi", "qwen", "deepseek"],
+        )
+        self.assertEqual(reordered.participants[-1].persona_type, "moderator")
 
     def test_any_registered_model_can_become_moderator(self):
         environment = {
@@ -172,6 +216,48 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("RAW-DeepSeek-ROUND-1", second_round_context)
         self.assertNotIn("RAW-Kimi-ROUND-1", second_round_context)
         self.assertEqual(session.summary, "SUMMARY-2")
+        self.assertEqual(
+            [summary.content for summary in session.round_summaries],
+            ["SUMMARY-1", "SUMMARY-2"],
+        )
+        moderator_second_context = "\n".join(
+            message.content for message in moderator.received_contexts[1]
+        )
+        self.assertNotIn("SUMMARY-1", moderator_second_context)
+
+    async def test_three_agents_and_moderator_produce_eight_ordered_turns(self):
+        agents = [
+            RecordingProvider("DeepSeek"),
+            RecordingProvider("Kimi"),
+            RecordingProvider("Doubao"),
+        ]
+        moderator = RecordingProvider("Qwen", moderator=True)
+        session = Session(
+            id="three-agents-summary-session",
+            mode="structured",
+            title="Memory compression",
+        )
+        turns = await RoundtableOrchestrator(
+            providers=agents,
+            moderator_provider=moderator,
+            session=session,
+            turn_timeout_seconds=1,
+        ).run("Memory compression", rounds=2)
+
+        self.assertEqual(
+            [(turn.round_number, turn.speaker) for turn in turns],
+            [
+                (1, "DeepSeek"), (1, "Kimi"), (1, "Doubao"), (1, "Qwen"),
+                (2, "DeepSeek"), (2, "Kimi"), (2, "Doubao"), (2, "Qwen"),
+            ],
+        )
+        second_round = "\n".join(
+            message.content for message in agents[0].received_contexts[1]
+        )
+        self.assertIn("SUMMARY-1", second_round)
+        self.assertNotIn("RAW-DeepSeek-ROUND-1", second_round)
+        self.assertNotIn("RAW-Kimi-ROUND-1", second_round)
+        self.assertNotIn("RAW-Doubao-ROUND-1", second_round)
 
     async def test_moderator_summary_and_complete_history_are_persisted(self):
         request = RoundtableRequest(
@@ -200,6 +286,10 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             ["discussion", "discussion", "summary"] * 2,
         )
         self.assertEqual(stored["session"].summary, "SUMMARY-2")
+        self.assertEqual(
+            [summary.round_number for summary in stored["session"].round_summaries],
+            [1, 2],
+        )
 
     def test_context_builder_keeps_summary_and_latest_messages_under_limit(self):
         session = Session(
@@ -279,6 +369,33 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             # Conservative word-based guard; these prompts are well below 120 tokens.
             self.assertLessEqual(len(prompt.split()), 90)
             self.assertIn("Finish your main viewpoint before details.", prompt)
+
+    def test_extended_persona_registry_is_model_independent_and_saved(self):
+        for model in ("deepseek", "kimi", "qwen", "doubao"):
+            participant = ParticipantConfig(
+                model=model,
+                persona_id="researcher",
+            )
+            self.assertEqual(participant.persona_id, "researcher")
+            self.assertEqual(participant.persona_type, "researcher")
+            self.assertEqual(
+                participant.persona_prompt,
+                PERSONA_TEMPLATES["researcher"],
+            )
+        self.assertIn("strategist", PERSONA_TEMPLATES)
+        participant = ParticipantConfig(model="deepseek", persona_id="strategist")
+        create_session(Session(
+            id="persona-template-session",
+            mode="structured",
+            title="Persona persistence",
+            participants=[participant.model_dump()],
+        ))
+        saved = get_session("persona-template-session")
+        self.assertEqual(saved.participants[0]["persona_id"], "strategist")
+        self.assertEqual(
+            saved.participants[0]["persona_prompt"],
+            PERSONA_TEMPLATES["strategist"],
+        )
 
     def test_mention_parser_extracts_kimi_and_cleans_text(self):
         result = parse_mentions("@Kimi hello")
@@ -367,11 +484,13 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
                 discussion_style="debate",
             )
 
-        self.assertEqual(MAX_OUTPUT_TOKENS, 2500)
         self.assertEqual(completions.calls[0]["max_tokens"], 1500)
         self.assertIn(custom_prompt, completions.calls[0]["messages"][0]["content"])
         self.assertIn("Discussion mode: DEBATE", completions.calls[0]["messages"][0]["content"])
-        self.assertIn("1500 tokens", completions.calls[0]["messages"][1]["content"])
+        self.assertIn(
+            STYLE_CONFIG["normal"]["instruction"],
+            completions.calls[0]["messages"][1]["content"],
+        )
         self.assertEqual(reply.speaker, "DeepSeek")
         self.assertTrue(reply.content.strip())
         self.assertIn("Finish Reason: stop", output.getvalue())
@@ -390,17 +509,22 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("never expose internal analysis", system_prompt)
             self.assertIn("Keep your response focused", system_prompt)
 
-    async def test_response_length_presets_and_budget_instructions(self):
-        expected = {
-            "short": 500,
-            "normal": 1500,
-            "detailed": 2500,
-        }
-        self.assertEqual(TOKEN_LIMITS, expected)
-
-        for response_length, max_tokens in expected.items():
-            provider, completions = self.make_openai_provider("Discuss clearly.")
-            provider.response_length = response_length
+    async def test_response_styles_control_provider_tokens_and_instructions(self):
+        expected = (
+            ("DeepSeek", "deepseek-chat", "short", 800),
+            ("DeepSeek", "deepseek-chat", "normal", 1500),
+            ("DeepSeek", "deepseek-chat", "detailed", 3000),
+            ("Kimi", "kimi-k3", "short", 1000),
+            ("Kimi", "kimi-k3", "normal", 2000),
+            ("Kimi", "kimi-k3", "detailed", 5000),
+            ("Qwen", "qwen-plus", "detailed", 3000),
+            ("Doubao", "doubao-seed", "normal", 1500),
+        )
+        for name, model, style, max_tokens in expected:
+            provider, completions = self.make_openai_provider(
+                "Discuss clearly.", name=name, model=model,
+            )
+            provider.response_style = style
             await provider.generate([
                 ChatMessage(role="user", content="Test response budget"),
             ])
@@ -408,10 +532,35 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             call = completions.calls[0]
             self.assertEqual(call["max_tokens"], max_tokens)
             self.assertEqual(call["messages"][1]["role"], "system")
-            self.assertIn(
-                f"budget of {max_tokens} tokens",
-                call["messages"][1]["content"],
-            )
+            self.assertIn(STYLE_CONFIG[style]["instruction"], call["messages"][1]["content"])
+            if name == "Kimi":
+                self.assertIn(KIMI_COMPLETENESS_INSTRUCTION, call["messages"][1]["content"])
+
+        kimi, _ = self.make_openai_provider(
+            "Discuss clearly.", name="Kimi", model="kimi-k3",
+        )
+        kimi.max_tokens = 6000
+        self.assertEqual(kimi._configured_max_tokens(), 5000)
+
+    async def test_openai_compatible_stream_chat_yields_tokens_and_done(self):
+        provider, completions = self.make_openai_provider(
+            "Discuss clearly.",
+            responses=[("首先给出结论。", "length")],
+            name="Kimi",
+            model="kimi-k3",
+        )
+        events = []
+        async for event in provider.stream_chat([
+            ChatMessage(role="user", content="测试实时输出"),
+        ]):
+            events.append(event)
+
+        self.assertGreaterEqual(
+            len([event for event in events if event["type"] == "token"]), 2
+        )
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertTrue(events[-1]["truncated"])
+        self.assertTrue(completions.calls[0]["stream"])
 
     async def test_internal_planning_output_is_rewritten_once(self):
         provider, completions = self.make_openai_provider(
@@ -552,6 +701,14 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             get_model_capabilities("deepseek-chat")["temperature"]["mode"],
             "variable",
         )
+        self.assertEqual(
+            get_model_capabilities("kimi-k3")["max_tokens"],
+            {"mode": "variable", "default": 2000, "min": 500, "max": 5000},
+        )
+        self.assertEqual(
+            get_model_capabilities("doubao", "Doubao")["max_tokens"]["default"],
+            2000,
+        )
 
     async def test_models_endpoint_returns_capability_metadata(self):
         models = await get_models()
@@ -566,6 +723,8 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             {"mode": "fixed", "value": 1.0},
         )
         self.assertEqual(by_id["deepseek"]["provider"], "openai-compatible")
+        self.assertEqual(by_id["kimi"]["capabilities"]["max_tokens"]["default"], 2000)
+        self.assertEqual(by_id["doubao"]["capabilities"]["max_tokens"]["default"], 2000)
         self.assertTrue(by_id["deepseek"]["enabled"])
         self.assertNotIn("connection", by_id["deepseek"])
 
@@ -764,7 +923,7 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(completions.calls), 2)
         self.assertEqual(reply.content, "Recovered answer.")
 
-    async def test_length_finish_reason_returns_completed_content_with_marker(self):
+    async def test_length_finish_reason_returns_completed_truncated_response(self):
         provider, _ = self.make_openai_provider(
             "Discuss clearly.",
             responses=[("Partial but useful answer.", "length")],
@@ -775,12 +934,10 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertIn("Partial but useful answer.", reply.content)
-        self.assertIn(
-            "[Response truncated because maximum length reached]",
-            reply.content,
-        )
+        self.assertTrue(reply.truncated)
+        self.assertEqual(reply.finish_reason, "length")
 
-    def test_response_length_defaults_to_normal_and_accepts_presets(self):
+    def test_response_style_defaults_to_normal_and_accepts_legacy_length(self):
         default_request = RoundtableRequest.model_validate({
             "topic": "Test topic",
             "participants": [{"model": "deepseek"}],
@@ -793,8 +950,15 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        self.assertEqual(default_request.response_length, "normal")
-        self.assertEqual(request.response_length, "short")
+        self.assertEqual(default_request.response_style, "normal")
+        self.assertIsNone(default_request.response_length)
+        self.assertEqual(request.response_style, "short")
+        modern = RoundtableRequest.model_validate({
+            "topic": "Test topic",
+            "response_style": "detailed",
+            "participants": [{"model": "deepseek"}],
+        })
+        self.assertEqual(modern.response_style, "detailed")
 
     def test_model_name_is_always_provider_identity(self):
         participant = ParticipantConfig.model_validate(
@@ -881,8 +1045,9 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             [(1, "DeepSeek"), (1, "Kimi"), (2, "DeepSeek"), (2, "Kimi")],
         )
         self.assertTrue(all(message.content.strip() for message in messages))
-        self.assertTrue(
-            all(message.message_type == "discussion" for message in messages)
+        self.assertEqual(
+            [message.message_type for message in messages],
+            ["discussion", "discussion", "summary", "discussion", "summary"],
         )
 
     async def test_stream_endpoint_persists_completed_turns(self):
@@ -906,11 +1071,11 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
                     chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
                 )
 
-        events = [
-            json.loads(line)
-            for line in "".join(raw_chunks).splitlines()
-            if line.strip()
-        ]
+        events = self.parse_sse(raw_chunks)
+        summary_events = [event for event in events if event["type"] == "summary"]
+        self.assertEqual(len(summary_events), 1)
+        self.assertEqual(summary_events[0]["round"], 1)
+        self.assertEqual(summary_events[0]["speaker"], "Kimi")
         session_id = events[-1]["discussion_id"]
         payload = await get_session_by_id(session_id)
 
@@ -1057,14 +1222,16 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             async for chunk in response.body_iterator:
                 chunks.append(chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk)
 
-        events = [json.loads(line) for line in "".join(chunks).splitlines()]
+        events = self.parse_sse(chunks)
         self.assertEqual(
             [(event["type"], event["speaker"]) for event in events],
             [
                 ("status", "DeepSeek"),
-                ("message", "DeepSeek"),
+                ("token", "DeepSeek"),
+                ("done", "DeepSeek"),
                 ("status", "Kimi"),
-                ("message", "Kimi"),
+                ("token", "Kimi"),
+                ("done", "Kimi"),
             ],
         )
 

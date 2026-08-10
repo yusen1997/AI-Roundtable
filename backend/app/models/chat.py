@@ -4,6 +4,8 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.models.persona import PersonaConfig
 from app.personas.templates import PersonaType
+from app.personas.templates import get_persona_template
+from app.providers.response_styles import ResponseStyle
 
 
 MessageRole = Literal[
@@ -27,7 +29,6 @@ DiscussionStyle = Literal[
     "debate",
     "brainstorm",
 ]
-ResponseLength = Literal["short", "normal", "detailed"]
 
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -66,6 +67,9 @@ class ParticipantConfig(BaseModel):
 
     persona: PersonaConfig | None = None
     persona_type: PersonaType = "analyst"
+    persona_id: PersonaType | None = None
+    persona_prompt: str | None = Field(default=None, max_length=1000)
+    max_tokens: int | None = Field(default=None, ge=500, le=8000)
     custom_instruction: str | None = Field(
         default=None,
         max_length=500,
@@ -80,6 +84,14 @@ class ParticipantConfig(BaseModel):
     def normalize_legacy_persona_type(cls, value):
         # Requests created before Persona templates used `participant`.
         return "analyst" if value in (None, "participant") else value
+
+    @model_validator(mode="after")
+    def resolve_persona_template(self):
+        selected = self.persona_id or self.persona_type
+        self.persona_id = selected
+        self.persona_type = selected
+        self.persona_prompt = get_persona_template(selected)
+        return self
 
     def resolved_persona(self, display_name: str | None = None) -> PersonaConfig:
         if self.persona is not None:
@@ -109,6 +121,10 @@ class ChatMessage(BaseModel):
 
 
     round_number: int | None = None
+
+    truncated: bool = False
+
+    finish_reason: str | None = None
 
 
 
@@ -158,9 +174,13 @@ class RoundtableRequest(BaseModel):
         ),
     )
 
-    response_length: ResponseLength = Field(
+    response_style: ResponseStyle = Field(
         default="normal",
-        description="Response length preset.\n回答长度预设。",
+        description="Response style preset.\n回复风格预设。",
+    )
+    response_length: ResponseStyle | None = Field(
+        default=None,
+        description="Deprecated response style alias.\n旧版回复风格兼容字段。",
     )
 
     rounds: int = Field(
@@ -185,6 +205,8 @@ class RoundtableRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_single_moderator(self):
+        if self.response_length is not None:
+            self.response_style = self.response_length
         moderator_count = sum(
             participant.persona_type == "moderator"
             for participant in self.participants
@@ -194,6 +216,19 @@ class RoundtableRequest(BaseModel):
                 "Only one moderator is allowed per discussion.\n"
                 "每场讨论只能有一个主持人。"
             )
+        if moderator_count == 0:
+            moderator = self.participants[-1]
+            moderator.persona_type = "moderator"
+            moderator.persona_id = "moderator"
+            moderator.persona_prompt = get_persona_template("moderator")
+        elif self.participants[-1].persona_type != "moderator":
+            moderator_index = next(
+                index
+                for index, participant in enumerate(self.participants)
+                if participant.persona_type == "moderator"
+            )
+            moderator = self.participants.pop(moderator_index)
+            self.participants.append(moderator)
         return self
 
 
@@ -214,6 +249,8 @@ class RoundtableTurn(BaseModel):
 
 
     error: str | None = None
+
+    truncated: bool = False
 
 
 
