@@ -8,6 +8,8 @@ from app.personas.templates import build_persona_prompt
 
 from app.providers.openai_compatible import OpenAICompatibleProvider
 from app.providers.registry import provider_entry
+from app.database.api_keys import get_user_provider_key
+from app.security.encryption import decrypt_key
 
 
 DOTENV_PATH = Path(__file__).resolve().parents[2] / ".env"
@@ -16,6 +18,7 @@ load_dotenv(dotenv_path=DOTENV_PATH)
 
 def create_provider(
     participant: ParticipantConfig,
+    user_id: int | None = None,
 ):
     model_id = participant.model
 
@@ -50,6 +53,10 @@ def create_provider(
 
     connection = registry_entry["connection"]
     api_key = os.getenv(connection["api_key_env"], "")
+    if user_id is not None:
+        user_key = get_user_provider_key(user_id, model_id)
+        if user_key is not None:
+            api_key = decrypt_key(user_key.encrypted_key)
     base_url = os.getenv(
         connection["base_url_env"],
         connection["default_base_url"],

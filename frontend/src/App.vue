@@ -6,10 +6,15 @@ import DiscussionSettings from "./components/DiscussionSettings.vue";
 import ModeSelector from "./components/ModeSelector.vue";
 import ParticipantEditor from "./components/ParticipantEditor.vue";
 import PasswordGate from "./components/PasswordGate.vue";
+import LoginPage from "./components/LoginPage.vue";
+import UserNav from "./components/UserNav.vue";
+import AccountPage from "./components/AccountPage.vue";
+import { apiFetch, clearAuthToken, getAuthToken, setAuthToken } from "./utils/api.js";
 
-const API_BASE_URL = "";
 const ACCESS_STORAGE_KEY = "ai_roundtable_access";
 const passwordVerified = ref(false);
+const authChecked = ref(false);
+const currentUser = ref(null);
 const screen = ref("selector");
 const topic = ref("");
 const rounds = ref(2);
@@ -80,7 +85,7 @@ async function loadModels() {
   isLoadingModels.value = true;
   errorMessage.value = "";
   try {
-    const response = await fetch(`${API_BASE_URL}/api/models`);
+    const response = await apiFetch("/api/models");
     if (!response.ok) throw new Error(`Failed to load models: ${response.status}\n加载模型失败：${response.status}`);
     models.value = await response.json();
     if (participants.value.length === 0) participants.value = models.value.map(participantFromModel);
@@ -187,7 +192,7 @@ async function startDiscussion() {
 
   isRunning.value = true;
   try {
-    const response = await fetch(`${API_BASE_URL}/api/roundtable/stream`, {
+    const response = await apiFetch("/api/roundtable/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
       body: JSON.stringify({
@@ -223,13 +228,49 @@ async function startDiscussion() {
   }
 }
 
-function handlePasswordVerified() {
-  window.localStorage.setItem(ACCESS_STORAGE_KEY, "true");
-  passwordVerified.value = true;
-  if (models.value.length === 0) loadModels();
+async function restoreCurrentUser() {
+  authChecked.value = false;
+  const token = getAuthToken();
+  if (!token) {
+    currentUser.value = null;
+    authChecked.value = true;
+    return false;
+  }
+  try {
+    const response = await apiFetch("/api/auth/me");
+    if (!response.ok) throw new Error("Invalid session");
+    currentUser.value = await response.json();
+    return true;
+  } catch {
+    clearAuthToken();
+    currentUser.value = null;
+    return false;
+  } finally {
+    authChecked.value = true;
+  }
 }
 
-onMounted(() => {
+async function handleAuthenticated(token) {
+  setAuthToken(token);
+  if (await restoreCurrentUser()) {
+    screen.value = "selector";
+    if (models.value.length === 0) await loadModels();
+  }
+}
+
+function logout() {
+  clearAuthToken();
+  currentUser.value = null;
+  screen.value = "selector";
+}
+
+async function handlePasswordVerified() {
+  window.localStorage.setItem(ACCESS_STORAGE_KEY, "true");
+  passwordVerified.value = true;
+  if (await restoreCurrentUser() && models.value.length === 0) await loadModels();
+}
+
+onMounted(async () => {
   passwordVerified.value = window.localStorage.getItem(ACCESS_STORAGE_KEY) === "true";
 
   // Browser-console test helper: window.resetAIRoundtableAccess()
@@ -238,14 +279,24 @@ onMounted(() => {
     passwordVerified.value = false;
   };
 
-  if (passwordVerified.value) loadModels();
+  if (passwordVerified.value) {
+    if (await restoreCurrentUser()) await loadModels();
+  }
 });
 </script>
 
 <template>
   <PasswordGate v-if="!passwordVerified" @verified="handlePasswordVerified" />
 
-  <ModeSelector v-else-if="screen === 'selector'" :models="models" :loading-models="isLoadingModels" @select-structured="selectStructured" @select-open="screen = 'open'" />
+  <main v-else-if="!authChecked" class="auth-loading">Checking account... / 正在检查登录状态……</main>
+
+  <LoginPage v-else-if="!currentUser" @authenticated="handleAuthenticated" />
+
+  <template v-else>
+    <UserNav :user="currentUser" @account="screen = 'account'" />
+    <AccountPage v-if="screen === 'account'" :user="currentUser" @back="screen = 'selector'" @logout="logout" />
+
+    <ModeSelector v-else-if="screen === 'selector'" :models="models" :loading-models="isLoadingModels" @select-structured="selectStructured" @select-open="screen = 'open'" />
 
   <main v-else-if="screen === 'structured'" class="page">
     <section class="panel">
@@ -271,11 +322,13 @@ onMounted(() => {
     <DiscussionResult :visible="shouldShowResults" :turns="turns" :is-running="isRunning" :session-id="currentSessionId" :discussion-id="discussionId" :current-status="currentStatus" :expected-turn-count="expectedTurnCount" :models="models" :moderator-name="moderatorName" />
   </main>
 
-  <ChatRoom v-else :participants="chatParticipants" :models="models" :loading-participants="isLoadingModels" @back="returnHome" />
+    <ChatRoom v-else :participants="chatParticipants" :models="models" :loading-participants="isLoadingModels" @back="returnHome" />
+  </template>
 </template>
 
 <style scoped>
 * { box-sizing: border-box; }
+.auth-loading { min-height: 100vh; display: grid; place-items: center; background: #f3f5f8; color: #667085; font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif; }
 .page { min-height: 100vh; padding: 36px 18px; background: #f3f5f8; color: #172033; font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif; }
 .panel { max-width: 1200px; margin: 0 auto 24px; padding: 30px; background: #fff; border: 1px solid #dce1e8; border-radius: 16px; text-align: left; box-shadow: 0 8px 30px rgb(20 34 55 / 5%); }
 .page-header { display: grid; gap: 22px; margin-bottom: 28px; }.page-header h1 { margin: 0 0 9px; color: #101828; font-size: 34px; line-height: 1.08; }.page-header h1 span { color: #3567cf; font-size: .68em; }.page-header p { margin: 0; color: #667085; line-height: 1.6; }

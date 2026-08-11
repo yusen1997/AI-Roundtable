@@ -1,8 +1,8 @@
 <script setup>
 import { nextTick, ref, watch } from "vue";
 import SessionHistory from "./SessionHistory.vue";
+import { apiFetch } from "../utils/api.js";
 
-const API_BASE_URL = "";
 const props = defineProps({
   participants: { type: Array, required: true },
   models: { type: Array, default: () => [] },
@@ -53,7 +53,7 @@ async function createRoom() {
   errorMessage.value = "";
 
   try {
-    const response = await fetch(`${API_BASE_URL}/api/chatroom/create`, {
+    const response = await apiFetch("/api/chatroom/create", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ participants: props.participants }),
@@ -63,7 +63,7 @@ async function createRoom() {
     const created = await response.json();
     sessionId.value = created.session_id;
 
-    const historyResponse = await fetch(`${API_BASE_URL}/api/session/${sessionId.value}`);
+    const historyResponse = await apiFetch(`/api/session/${sessionId.value}`);
     if (!historyResponse.ok) throw new Error(await responseError(historyResponse));
     const history = await historyResponse.json();
     session.value = history.session;
@@ -101,7 +101,7 @@ async function sendMessage() {
   });
 
   try {
-    const response = await fetch(`${API_BASE_URL}/api/chatroom/${sessionId.value}/message/stream`, {
+    const response = await apiFetch(`/api/chatroom/${sessionId.value}/message/stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
       body: JSON.stringify({ message: cleanMessage }),

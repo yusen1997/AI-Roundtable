@@ -1,8 +1,8 @@
 <script setup>
 import { ref } from "vue";
+import { apiFetch } from "../utils/api.js";
 import SessionHistory from "./SessionHistory.vue";
 
-const API_BASE_URL = "";
 const props = defineProps({
   sessionId: { type: String, required: true },
   session: { type: Object, required: true },
@@ -35,7 +35,7 @@ async function sendMessage() {
   emit("message-added", localUserMessage);
 
   try {
-    const response = await fetch(`${API_BASE_URL}/api/session/${props.sessionId}/continue`, {
+    const response = await apiFetch(`/api/session/${props.sessionId}/continue`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message: cleanMessage }),

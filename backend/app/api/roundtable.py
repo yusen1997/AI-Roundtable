@@ -1,7 +1,7 @@
 import json
 import uuid
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
 from app.database.memory import save_discussion
@@ -25,12 +25,19 @@ from app.orchestrator.roundtable import (
 )
 
 from app.providers.factory import create_provider
+from app.auth.dependencies import get_current_user
+from app.models.user import User
 
 
 router = APIRouter(
     prefix="/api/roundtable",
     tags=["Roundtable"],
 )
+
+
+def current_user_id(current_user: User | object) -> int | None:
+    """Keep direct route-function calls compatible with pre-auth tests."""
+    return current_user.id if isinstance(current_user, User) else None
 
 
 def create_structured_session(
@@ -94,11 +101,16 @@ def save_completed_turn(
 def build_roundtable_orchestrator(
     request: RoundtableRequest,
     session: Session,
+    user_id: int | None = None,
 ) -> tuple[RoundtableOrchestrator, str | None]:
     participant_providers = []
     moderator_provider = None
     for participant in request.participants:
-        provider = create_provider(participant)
+        provider = (
+            create_provider(participant, user_id=user_id)
+            if user_id is not None
+            else create_provider(participant)
+        )
         provider.response_style = request.response_style
         if participant.persona_type == "moderator":
             moderator_provider = provider
@@ -122,6 +134,7 @@ def build_roundtable_orchestrator(
 )
 async def run_roundtable(
     request: RoundtableRequest,
+    current_user: User = Depends(get_current_user),
 ) -> RoundtableResponse:
 
     discussion_id = str(
@@ -133,7 +146,9 @@ async def run_roundtable(
         discussion_id,
     )
 
-    orchestrator, moderator_name = build_roundtable_orchestrator(request, session)
+    orchestrator, moderator_name = build_roundtable_orchestrator(
+        request, session, user_id=current_user_id(current_user)
+    )
 
     turns = await orchestrator.run(
         topic=request.topic,
@@ -176,6 +191,7 @@ async def run_roundtable(
 )
 async def stream_roundtable(
     request: RoundtableRequest,
+    current_user: User = Depends(get_current_user),
 ):
 
     discussion_id = str(
@@ -187,7 +203,9 @@ async def stream_roundtable(
         discussion_id,
     )
 
-    orchestrator, moderator_name = build_roundtable_orchestrator(request, session)
+    orchestrator, moderator_name = build_roundtable_orchestrator(
+        request, session, user_id=current_user_id(current_user)
+    )
 
     async def event_generator():
 

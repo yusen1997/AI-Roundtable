@@ -2,8 +2,8 @@
 import { ref, watch } from "vue";
 import ChatWindow from "./ChatWindow.vue";
 import SessionHistory from "./SessionHistory.vue";
+import { apiFetch } from "../utils/api.js";
 
-const API_BASE_URL = "";
 const props = defineProps({
   visible: { type: Boolean, default: false },
   turns: { type: Array, required: true },
@@ -38,7 +38,7 @@ async function loadHistory() {
 
   historyLoading.value = true;
   try {
-    const response = await fetch(`${API_BASE_URL}/api/session/${props.discussionId}`);
+    const response = await apiFetch(`/api/session/${props.discussionId}`);
     if (!response.ok) {
       const text = await response.text();
       throw new Error(text || `Request failed: ${response.status}`);

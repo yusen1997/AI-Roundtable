@@ -52,6 +52,28 @@ def initialize_database() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_messages_session_id
             ON messages(session_id, id);
+
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                email TEXT COLLATE NOCASE UNIQUE,
+                password_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS user_api_keys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                provider TEXT NOT NULL COLLATE NOCASE,
+                encrypted_key TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                UNIQUE (user_id, provider)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_user_api_keys_user_id
+            ON user_api_keys(user_id);
                 """
             )
             columns = {
