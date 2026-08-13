@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import ChatWindow from "./ChatWindow.vue";
 import SessionHistory from "./SessionHistory.vue";
 import { apiFetch } from "../utils/api.js";
@@ -10,7 +10,6 @@ const props = defineProps({
   isRunning: { type: Boolean, default: false },
   discussionId: { type: String, default: "" },
   sessionId: { type: String, default: "" },
-  currentStatus: { type: Object, default: null },
   expectedTurnCount: { type: Number, default: 0 },
   models: { type: Array, default: () => [] },
   moderatorName: { type: String, default: "" },
@@ -21,6 +20,50 @@ const historyData = ref(null);
 const historyLoading = ref(false);
 const historyError = ref("");
 const showChat = ref(false);
+const resultsPanel = ref(null);
+const userNearBottom = ref(true);
+let forceNextTurnReveal = false;
+
+function isNearPageBottom() {
+  return document.documentElement.scrollHeight - (window.scrollY + window.innerHeight) < 150;
+}
+
+function updateScrollPosition() {
+  userNearBottom.value = isNearPageBottom();
+}
+
+async function revealLatestTurn(behavior = "smooth") {
+  await nextTick();
+  const cards = resultsPanel.value?.querySelectorAll(".turn");
+  cards?.[cards.length - 1]?.scrollIntoView({ behavior, block: "nearest" });
+}
+
+watch(
+  () => props.isRunning,
+  (running, wasRunning) => {
+    if (running && !wasRunning) forceNextTurnReveal = true;
+  },
+);
+
+watch(
+  () => {
+    const last = props.turns.at(-1);
+    return last ? `${last.client_key || ""}:${last.status}` : "";
+  },
+  async () => {
+    if (!forceNextTurnReveal && !userNearBottom.value) return;
+    forceNextTurnReveal = false;
+    await revealLatestTurn("smooth");
+  },
+  { flush: "post" },
+);
+
+onMounted(() => {
+  updateScrollPosition();
+  window.addEventListener("scroll", updateScrollPosition, { passive: true });
+});
+
+onBeforeUnmount(() => window.removeEventListener("scroll", updateScrollPosition));
 
 watch(
   () => props.discussionId,
@@ -72,7 +115,8 @@ function appendHistoryMessage(message) {
 function statusLabel(status) {
   const labels = {
     pending: "Pending\n等待中",
-    generating: "Generating\n生成中",
+    generating: "Thinking...\n正在思考……",
+    thinking: "Thinking...\n正在思考……",
     completed: "Completed\n已完成",
     failed: "Failed\n失败",
     timed_out: "Timed out\n已超时",
@@ -82,7 +126,7 @@ function statusLabel(status) {
 </script>
 
 <template>
-  <section v-if="visible" class="panel results">
+  <section v-if="visible" ref="resultsPanel" class="panel results">
     <div class="results-heading">
       <div>
         <h2>Discussion<br /><span>讨论内容</span></h2>
@@ -102,21 +146,25 @@ function statusLabel(status) {
     <SessionHistory v-if="showHistory && historyData" :session="historyData.session" :messages="historyData.messages" :models="models" />
     <ChatWindow v-if="showChat && historyData" :session-id="discussionId" :session="historyData.session" :messages="historyData.messages" :models="models" @message-added="appendHistoryMessage" />
 
-    <div v-if="isRunning && currentStatus?.speaker" class="stream-status">
-      <span class="spinner" />
-      <span>Round {{ currentStatus.round_number }} / 第{{ currentStatus.round_number }}轮：<strong>{{ currentStatus.speaker }}</strong><br />Thinking... / 正在思考……</span>
-    </div>
-    <div v-else-if="isRunning && turns.length === 0" class="stream-status">
-      <span class="spinner" /><span>Starting discussion...<br />正在开始讨论……</span>
-    </div>
-
-    <article v-for="(turn, index) in turns" :key="`${turn.round_number}-${turn.speaker}-${index}`" class="turn" :class="{ 'summary-turn': turn.is_summary || turn.speaker === moderatorName }">
+    <article
+      v-for="(turn, index) in turns"
+      :key="turn.client_key || `${turn.round_number}-${turn.speaker}-${index}`"
+      class="turn"
+      :class="{
+        'thinking-turn': ['pending', 'generating', 'thinking'].includes(turn.status),
+        'summary-turn': turn.is_summary || turn.speaker === moderatorName,
+      }"
+    >
       <div v-if="turn.is_summary || turn.speaker === moderatorName" class="turn-header summary-header">
         <strong>Round {{ turn.round_number }} Summary<br /><small>第{{ turn.round_number }}轮会议总结</small></strong>
         <span>Moderator / 主持人：{{ turn.speaker }}<br />{{ statusLabel(turn.status) }}</span>
       </div>
       <div v-else class="turn-header"><strong>{{ turn.speaker }}</strong><span>Round {{ turn.round_number }} / 第{{ turn.round_number }}轮 · {{ statusLabel(turn.status) }}</span></div>
-      <p v-if="turn.message">{{ turn.message.content }}</p>
+      <div v-if="['pending', 'generating', 'thinking'].includes(turn.status) && !turn.message?.content" class="thinking-content">
+        <span class="spinner" />
+        <span>Thinking...<br />正在思考……</span>
+      </div>
+      <p v-else-if="turn.message">{{ turn.message.content }}</p>
       <p v-if="turn.truncated || turn.message?.truncated" class="truncated-notice">回答达到长度限制，已停止生成</p>
       <p v-else-if="turn.error" class="turn-error">{{ turn.error }}</p>
     </article>
@@ -133,8 +181,10 @@ function statusLabel(status) {
 .panel { max-width: 1200px; margin: 0 auto 24px; padding: 30px; background: #fff; border: 1px solid #dce1e8; border-radius: 16px; color: #172033; text-align: left; box-shadow: 0 8px 30px rgb(20 34 55 / 5%); }
 .results { display: grid; gap: 16px; }.results-heading { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; }.results-heading h2 { margin: 0 0 6px; line-height: 1.25; }.results-heading h2 span { color: #667085; font-size: .8em; }.discussion-id { margin: 0; color: #667085; font-size: 13px; word-break: break-all; }.live-badge { padding: 6px 11px; border-radius: 999px; background: #dcfce7; color: #166534; font-size: 12px; font-weight: 750; }
 .history-actions { display: flex; flex-wrap: wrap; gap: 10px; }.history-actions button { padding: 9px 14px; border: 1px solid #c7d3e5; border-radius: 9px; background: #fff; color: #1d4ed8; font: inherit; font-weight: 700; line-height: 1.25; cursor: pointer; }.history-actions button span { color: #667085; font-size: 12px; }.history-actions .continue-button { background: #f5f7fa; color: #475467; }.history-state, .history-error { margin: 0; padding: 11px 13px; border-radius: 8px; font-size: 13px; line-height: 1.55; }.history-state { background: #eff6ff; color: #1e40af; }.history-error { background: #fef2f2; color: #b42318; white-space: pre-line; }
-.stream-status { display: flex; gap: 10px; align-items: center; padding: 13px 14px; border: 1px solid #bfdbfe; border-radius: 9px; background: #eff6ff; color: #1e40af; }.spinner { width: 17px; height: 17px; flex: 0 0 auto; border: 2px solid #93c5fd; border-top-color: #2563eb; border-radius: 50%; animation: spin .8s linear infinite; }
+.spinner { width: 17px; height: 17px; flex: 0 0 auto; border: 2px solid #93c5fd; border-top-color: #2563eb; border-radius: 50%; animation: spin .8s linear infinite; }
 .turn { padding: 18px; border: 1px solid #dce1e8; border-radius: 11px; background: #fafafa; }.turn-header { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 12px; }.turn-header span { color: #667085; font-size: 13px; white-space: pre-line; text-align: right; }.turn p { margin: 0; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }.turn-error { color: #b42318; }.completed-message { color: #667085; font-size: 13px; text-align: center; line-height: 1.55; }
+.thinking-turn { border-color: #bfdbfe; background: #f8fbff; color: #475467; }
+.thinking-content { display: flex; align-items: center; gap: 10px; min-height: 30px; color: #1e40af; font-size: 14px; line-height: 1.4; }
 .turn .truncated-notice { margin-top: 10px; color: #b45309; font-size: 13px; font-weight: 700; }
 .summary-turn { border-color: #b9a7e8; background: #faf7ff; }
 .summary-header strong { color: #6941c6; font-size: 17px; }.summary-header strong small { color: #7f6aa8; font-size: 12px; }

@@ -28,7 +28,7 @@ const isRunning = ref(false);
 const errorMessage = ref("");
 const discussionId = ref("");
 const currentSessionId = ref("");
-const currentStatus = ref(null);
+let nextTurnKey = 1;
 
 const selectedParticipants = computed(() =>
   participants.value.filter((participant) => participant.modelId),
@@ -98,39 +98,47 @@ async function loadModels() {
 
 function findStreamingTurn(event) {
   return turns.value.findLast(
-    (turn) => turn.round_number === event.round_number && turn.speaker === event.speaker,
+    (turn) => turn.round_number === event.round_number
+      && turn.speaker === event.speaker
+      && ["pending", "generating", "thinking"].includes(turn.status),
   );
+}
+
+function createStreamingTurn(event) {
+  const turn = {
+    client_key: `stream-turn-${nextTurnKey++}`,
+    round_number: event.round_number,
+    speaker: event.speaker,
+    status: "generating",
+    truncated: false,
+    message: { role: "assistant", speaker: event.speaker, content: "" },
+  };
+  turns.value.push(turn);
+  return turn;
 }
 
 function handleStreamEvent(event) {
     if (event.type === "status") {
-      currentStatus.value = { round_number: event.round_number, speaker: event.speaker, status: event.status };
+      const existing = findStreamingTurn(event);
+      if (existing) existing.status = event.status || "generating";
+      else createStreamingTurn(event);
     } else if (event.type === "token") {
-      let turn = findStreamingTurn(event);
-      if (!turn) {
-        turn = {
-          round_number: event.round_number,
-          speaker: event.speaker,
-          status: "generating",
-          truncated: false,
-          message: { role: "assistant", speaker: event.speaker, content: "" },
-        };
-        turns.value.push(turn);
-      }
+      const turn = findStreamingTurn(event) || createStreamingTurn(event);
       turn.message.content += event.content || "";
     } else if ((event.type === "done" || event.type === "summary" || event.type === "error") && event.turn) {
       if (event.type === "summary") event.turn.is_summary = true;
       const existing = findStreamingTurn(event.turn);
-      if (existing) Object.assign(existing, event.turn);
-      else turns.value.push(event.turn);
-      currentStatus.value = null;
+      if (existing) {
+        const stableKey = existing.client_key;
+        Object.assign(existing, event.turn, { client_key: stableKey });
+      } else {
+        turns.value.push({ ...event.turn, client_key: `stream-turn-${nextTurnKey++}` });
+      }
     } else if (event.type === "turn" && event.turn) {
-      turns.value.push(event.turn);
-      currentStatus.value = null;
+      turns.value.push({ ...event.turn, client_key: `stream-turn-${nextTurnKey++}` });
     } else if (event.type === "discussion_completed") {
       discussionId.value = event.discussion_id || "";
       currentSessionId.value = event.discussion_id || "";
-      currentStatus.value = null;
     } else if (event.type === "discussion_started") {
       discussionId.value = event.discussion_id || "";
       currentSessionId.value = event.discussion_id || "";
@@ -171,9 +179,9 @@ async function getErrorMessage(response) {
 async function startDiscussion() {
   errorMessage.value = "";
   turns.value = [];
+  nextTurnKey = 1;
   discussionId.value = "";
   currentSessionId.value = "";
-  currentStatus.value = null;
   const cleanTopic = topic.value.trim();
   const roundCount = Number(rounds.value);
 
@@ -223,7 +231,6 @@ async function startDiscussion() {
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : "Failed to run the discussion.\n运行讨论失败。";
   } finally {
-    currentStatus.value = null;
     isRunning.value = false;
   }
 }
@@ -319,7 +326,7 @@ onMounted(async () => {
       <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
     </section>
 
-    <DiscussionResult :visible="shouldShowResults" :turns="turns" :is-running="isRunning" :session-id="currentSessionId" :discussion-id="discussionId" :current-status="currentStatus" :expected-turn-count="expectedTurnCount" :models="models" :moderator-name="moderatorName" />
+    <DiscussionResult :visible="shouldShowResults" :turns="turns" :is-running="isRunning" :session-id="currentSessionId" :discussion-id="discussionId" :expected-turn-count="expectedTurnCount" :models="models" :moderator-name="moderatorName" />
   </main>
 
     <ChatRoom v-else :participants="chatParticipants" :models="models" :loading-participants="isLoadingModels" @back="returnHome" />
