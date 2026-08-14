@@ -101,3 +101,15 @@ class APIKeyTests(unittest.TestCase):
             json={"provider": "unknown", "api_key": "secret"},
         )
         self.assertEqual(response.status_code, 422)
+
+    def test_new_provider_key_can_be_saved(self):
+        response = self.client.post(
+            "/api/api-keys",
+            headers=self.headers,
+            json={"provider": "openai", "api_key": "sk-openai-user-key"},
+        )
+        self.assertEqual(response.status_code, 200)
+
+        record = get_user_provider_key(self.user.id, "openai")
+        self.assertIsNotNone(record)
+        self.assertEqual(decrypt_key(record.encrypted_key), "sk-openai-user-key")

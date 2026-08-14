@@ -1,21 +1,34 @@
 <script setup>
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { apiRequest } from "../utils/api.js";
 
-defineProps({ user: { type: Object, required: true } });
+const props = defineProps({
+  user: { type: Object, required: true },
+  models: { type: Array, default: () => [] },
+});
 defineEmits(["back", "logout"]);
 
-const providers = [
-  { id: "deepseek", name: "DeepSeek" },
-  { id: "kimi", name: "Kimi" },
-  { id: "qwen", name: "Qwen" },
-  { id: "doubao", name: "Doubao" },
-];
-const inputs = reactive({ deepseek: "", kimi: "", qwen: "", doubao: "" });
+const providers = computed(() => props.models.map((model) => ({
+  id: model.id,
+  name: model.name,
+  provider: model.provider,
+  requiresUserKey: Boolean(model.requires_user_api_key),
+})));
+const inputs = reactive({});
 const savedKeys = ref({});
 const busyProvider = ref("");
 const errorMessage = ref("");
 const statusMessage = ref("");
+
+watch(
+  providers,
+  (value) => {
+    for (const provider of value) {
+      if (!(provider.id in inputs)) inputs[provider.id] = "";
+    }
+  },
+  { immediate: true },
+);
 
 async function loadKeys() {
   errorMessage.value = "";
@@ -28,7 +41,7 @@ async function loadKeys() {
 }
 
 async function saveKey(provider) {
-  const apiKey = inputs[provider].trim();
+  const apiKey = (inputs[provider] || "").trim();
   if (!apiKey) {
     errorMessage.value = "Enter an API key before saving.\n保存前请输入 API Key。";
     return;
@@ -73,7 +86,7 @@ onMounted(loadKeys);
 <template>
   <main class="account-page">
     <section class="account-card">
-      <button class="back" @click="$emit('back')">← Back / 返回</button>
+      <button class="back" @click="$emit('back')">Back / 返回</button>
       <span class="eyebrow">ACCOUNT / 账户</span>
       <h1>{{ user.username }}</h1>
       <dl>
@@ -93,7 +106,13 @@ onMounted(loadKeys);
 
         <article v-for="provider in providers" :key="provider.id" class="provider-row">
           <div class="provider-heading">
-            <strong>{{ provider.name }}</strong>
+            <div>
+              <strong>{{ provider.name }}</strong>
+              <small>Provider: {{ provider.provider }}</small>
+              <small>
+                {{ provider.requiresUserKey ? "User API key recommended / 建议配置用户 API Key" : "Server fallback available / 可使用服务器默认 Key" }}
+              </small>
+            </div>
             <span v-if="savedKeys[provider.id]">{{ savedKeys[provider.id].masked_key }}</span>
             <span v-else>Not configured / 未配置</span>
           </div>
@@ -144,6 +163,8 @@ dd { margin: 0; font-weight: 700; }
 .keys-section header p, .security-note { margin: 5px 0 18px; color: #667085; font-size: 13px; line-height: 1.55; }
 .provider-row { padding: 16px 0; border-top: 1px solid #edf0f4; }
 .provider-heading { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 9px; }
+.provider-heading div { display: grid; gap: 3px; }
+.provider-heading small { color: #667085; font-size: 12px; }
 .provider-heading span { color: #667085; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
 .key-controls { display: flex; gap: 8px; }
 input { min-width: 0; flex: 1; padding: 10px 11px; border: 1px solid #bbc4d0; border-radius: 8px; font: inherit; }

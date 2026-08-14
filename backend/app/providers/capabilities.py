@@ -45,6 +45,66 @@ MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         },
         "max_tokens": {"mode": "variable", "default": 1500, "min": 500, "max": 8000},
     },
+    "openai": {
+        "temperature": {
+            "mode": "variable",
+            "supported": True,
+            "default": 0.7,
+            "min": 0.0,
+            "max": 2.0,
+        },
+        "max_tokens": {"mode": "variable", "default": 1500, "min": 500, "max": 8000},
+    },
+    "gpt": {
+        "temperature": {
+            "mode": "variable",
+            "supported": True,
+            "default": 0.7,
+            "min": 0.0,
+            "max": 2.0,
+        },
+        "max_tokens": {"mode": "variable", "default": 1500, "min": 500, "max": 8000},
+    },
+    "gemini": {
+        "temperature": {
+            "mode": "variable",
+            "supported": True,
+            "default": 0.7,
+            "min": 0.0,
+            "max": 2.0,
+        },
+        "max_tokens": {"mode": "variable", "default": 1500, "min": 500, "max": 8000},
+    },
+    "claude": {
+        "temperature": {
+            "mode": "variable",
+            "supported": True,
+            "default": 0.7,
+            "min": 0.0,
+            "max": 1.0,
+        },
+        "max_tokens": {"mode": "variable", "default": 1500, "min": 500, "max": 8000},
+    },
+    "anthropic": {
+        "temperature": {
+            "mode": "variable",
+            "supported": True,
+            "default": 0.7,
+            "min": 0.0,
+            "max": 1.0,
+        },
+        "max_tokens": {"mode": "variable", "default": 1500, "min": 500, "max": 8000},
+    },
+    "glm": {
+        "temperature": {
+            "mode": "variable",
+            "supported": True,
+            "default": 0.7,
+            "min": 0.0,
+            "max": 1.0,
+        },
+        "max_tokens": {"mode": "variable", "default": 1500, "min": 500, "max": 8000},
+    },
 }
 
 

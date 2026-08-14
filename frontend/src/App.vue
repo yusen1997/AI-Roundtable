@@ -301,7 +301,7 @@ onMounted(async () => {
 
   <template v-else>
     <UserNav :user="currentUser" @account="screen = 'account'" />
-    <AccountPage v-if="screen === 'account'" :user="currentUser" @back="screen = 'selector'" @logout="logout" />
+    <AccountPage v-if="screen === 'account'" :user="currentUser" :models="models" @back="screen = 'selector'" @logout="logout" />
 
     <ModeSelector v-else-if="screen === 'selector'" :models="models" :loading-models="isLoadingModels" @select-structured="selectStructured" @select-open="screen = 'open'" />
 

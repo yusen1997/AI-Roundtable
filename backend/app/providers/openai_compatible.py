@@ -65,10 +65,22 @@ class OpenAICompatibleProvider(AIProvider):
 
 
 
+        self.api_key_configured = bool(api_key)
         self.client = AsyncOpenAI(
-            api_key=api_key,
+            api_key=api_key or "__missing_api_key__",
             base_url=base_url,
         )
+
+    @property
+    def model_name(self) -> str:
+        return self.model
+
+    async def chat(
+        self,
+        messages: list[ChatMessage],
+        discussion_style: str = "meeting",
+    ) -> ChatMessage:
+        return await self.generate(messages, discussion_style=discussion_style)
 
 
 
@@ -78,6 +90,7 @@ class OpenAICompatibleProvider(AIProvider):
         messages: list[ChatMessage],
         discussion_style: str = "meeting",
     ) -> ChatMessage:
+        self._ensure_api_key_configured()
 
 
         max_tokens = self._configured_max_tokens()
@@ -354,6 +367,7 @@ class OpenAICompatibleProvider(AIProvider):
         temperature: float | None = None,
         max_tokens: int | None = None,
     ):
+        self._ensure_api_key_configured()
         requested_max_tokens = max_tokens or self._configured_max_tokens()
         requested_temperature = (
             self.temperature if temperature is None else temperature
@@ -531,6 +545,14 @@ class OpenAICompatibleProvider(AIProvider):
 
 
         return api_messages
+
+    def _ensure_api_key_configured(self) -> None:
+        if not getattr(self, "api_key_configured", True):
+            raise RuntimeError(
+                f"{self.name} API key is not configured. "
+                "Add it in Account API Key Management or set the server "
+                "environment variable."
+            )
 
     def _response_style_instruction(self) -> str:
         style = getattr(self, "response_style", "normal")

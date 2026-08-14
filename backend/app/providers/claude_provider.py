@@ -1,0 +1,260 @@
+import json
+import time
+from collections.abc import AsyncGenerator
+
+import httpx
+
+from app.models.chat import ChatMessage
+from app.providers.base import AIProvider
+from app.providers.capabilities import adapt_request_parameters
+from app.providers.response_styles import COMPLETENESS_INSTRUCTION, STYLE_CONFIG
+
+
+class ClaudeProvider(AIProvider):
+    """Anthropic Messages API adapter behind the common provider interface."""
+
+    def __init__(
+        self,
+        name: str,
+        system_prompt: str,
+        api_key: str,
+        base_url: str,
+        model: str,
+        temperature: float = 0.7,
+        max_tokens: int | None = None,
+    ) -> None:
+        self.name = name
+        self.system_prompt = system_prompt
+        self.api_key = api_key
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+
+    @property
+    def model_name(self) -> str:
+        return self.model
+
+    async def chat(
+        self,
+        messages: list[ChatMessage],
+        discussion_style: str = "meeting",
+    ) -> ChatMessage:
+        return await self.generate(messages, discussion_style=discussion_style)
+
+    async def generate(
+        self,
+        messages: list[ChatMessage],
+        discussion_style: str = "meeting",
+    ) -> ChatMessage:
+        max_tokens = self._configured_max_tokens()
+        effective = self._effective_parameters(max_tokens)
+        start_time = time.perf_counter()
+
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            response = await client.post(
+                f"{self.base_url}/messages",
+                headers=self._headers(),
+                json={
+                    "model": self.model,
+                    "system": self._system_prompt(discussion_style),
+                    "messages": self._build_messages(messages),
+                    "temperature": effective.get("temperature", self.temperature),
+                    "max_tokens": effective.get("max_tokens", max_tokens),
+                },
+            )
+            response.raise_for_status()
+            data = response.json()
+
+        content = self._extract_content(data)
+        finish_reason = data.get("stop_reason")
+        usage = data.get("usage", {})
+
+        print()
+        print("=" * 60)
+        print(f"Provider: {self.name}")
+        print(f"Model: {self.model}")
+        print(f"Requested temperature: {self.temperature}")
+        print(f"Effective temperature: {effective.get('temperature')}")
+        print(f"Style: {discussion_style}")
+        print(f"Latency: {time.perf_counter() - start_time:.2f}s")
+        print(f"Prompt Tokens: {usage.get('input_tokens')}")
+        print(f"Completion Tokens: {usage.get('output_tokens')}")
+        print(f"Total Tokens: {self._total_tokens(usage)}")
+        print(f"Finish Reason: {finish_reason}")
+        print("=" * 60)
+        print()
+
+        if not content.strip():
+            raise RuntimeError(f"{self.name} returned an empty response.")
+
+        return ChatMessage(
+            role="assistant",
+            speaker=self.name,
+            content=content.strip(),
+            truncated=finish_reason == "max_tokens",
+            finish_reason=finish_reason,
+        )
+
+    async def stream_chat(
+        self,
+        messages: list[ChatMessage],
+        discussion_style: str = "meeting",
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> AsyncGenerator[dict, None]:
+        requested_max_tokens = max_tokens or self._configured_max_tokens()
+        requested_temperature = self.temperature if temperature is None else temperature
+        effective = self._effective_parameters(
+            requested_max_tokens,
+            requested_temperature=requested_temperature,
+        )
+        payload = {
+            "model": self.model,
+            "system": self._system_prompt(discussion_style),
+            "messages": self._build_messages(messages),
+            "temperature": effective.get("temperature", requested_temperature),
+            "max_tokens": effective.get("max_tokens", requested_max_tokens),
+            "stream": True,
+        }
+
+        content_parts: list[str] = []
+        finish_reason = None
+        usage = {}
+
+        async with httpx.AsyncClient(timeout=None) as client:
+            async with client.stream(
+                "POST",
+                f"{self.base_url}/messages",
+                headers=self._headers(),
+                json=payload,
+            ) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    raw_data = line.removeprefix("data:").strip()
+                    if not raw_data or raw_data == "[DONE]":
+                        continue
+                    event = json.loads(raw_data)
+                    event_type = event.get("type")
+                    if event_type == "content_block_delta":
+                        delta = event.get("delta", {}).get("text", "")
+                        if delta:
+                            content_parts.append(delta)
+                            yield {"type": "token", "content": delta}
+                    elif event_type == "message_delta":
+                        finish_reason = event.get("delta", {}).get("stop_reason")
+                        usage = event.get("usage", usage)
+                    elif event_type == "message_stop":
+                        finish_reason = finish_reason or "stop"
+
+        content = "".join(content_parts).strip()
+        if not content:
+            raise RuntimeError(f"{self.name} returned an empty response.")
+
+        print(f"Provider: {self.name}")
+        print(f"Model: {self.model}")
+        print(f"Prompt Tokens: {usage.get('input_tokens')}")
+        print(f"Completion Tokens: {usage.get('output_tokens')}")
+        print(f"Finish Reason: {finish_reason}")
+        yield {
+            "type": "done",
+            "content": content,
+            "finish_reason": finish_reason,
+            "truncated": finish_reason == "max_tokens",
+        }
+
+    def _headers(self) -> dict[str, str]:
+        if not self.api_key:
+            raise RuntimeError(
+                f"{self.name} API key is not configured. "
+                "Please add a user API key or set the server environment variable."
+            )
+        return {
+            "x-api-key": self.api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+
+    def _configured_max_tokens(self) -> int:
+        requested = self.max_tokens
+        if requested is None:
+            style = getattr(self, "response_style", "normal")
+            requested = STYLE_CONFIG[style]["max_tokens"]
+        adapted = adapt_request_parameters(
+            model=self.model,
+            provider_name=self.name,
+            parameters={"max_tokens": requested},
+        )
+        return int(adapted.get("max_tokens", requested))
+
+    def _effective_parameters(
+        self,
+        max_tokens: int,
+        *,
+        requested_temperature: float | None = None,
+    ) -> dict:
+        return adapt_request_parameters(
+            model=self.model,
+            provider_name=self.name,
+            parameters={
+                "temperature": (
+                    self.temperature
+                    if requested_temperature is None
+                    else requested_temperature
+                ),
+                "max_tokens": max_tokens,
+            },
+        )
+
+    def _system_prompt(self, discussion_style: str) -> str:
+        style = getattr(self, "response_style", "normal")
+        return "\n".join(
+            [
+                f"You are {self.name}.",
+                self.system_prompt,
+                "You are participating in a multi-agent discussion.",
+                "Read previous messages carefully, add new reasoning, and avoid repetition.",
+                STYLE_CONFIG[style]["instruction"],
+                COMPLETENESS_INSTRUCTION,
+                self._style_instruction(discussion_style),
+            ]
+        )
+
+    def _style_instruction(self, discussion_style: str) -> str:
+        if discussion_style == "debate":
+            return "Discussion mode: DEBATE. Challenge assumptions and defend your view."
+        if discussion_style == "brainstorm":
+            return "Discussion mode: BRAINSTORM. Explore creative possibilities."
+        return "Discussion mode: MEETING. Seek useful agreement and clear conclusions."
+
+    def _build_messages(self, messages: list[ChatMessage]) -> list[dict[str, str]]:
+        api_messages = []
+        for message in messages:
+            if message.role == "user":
+                api_messages.append({"role": "user", "content": message.content})
+            elif message.speaker == self.name:
+                api_messages.append({"role": "assistant", "content": message.content})
+            else:
+                api_messages.append({
+                    "role": "user",
+                    "content": f"{message.speaker} said:\n\n{message.content}",
+                })
+        return api_messages
+
+    @staticmethod
+    def _extract_content(data: dict) -> str:
+        parts = []
+        for item in data.get("content", []):
+            if item.get("type") == "text":
+                parts.append(item.get("text", ""))
+        return "".join(parts)
+
+    @staticmethod
+    def _total_tokens(usage: dict) -> int | None:
+        input_tokens = usage.get("input_tokens")
+        output_tokens = usage.get("output_tokens")
+        if input_tokens is None or output_tokens is None:
+            return None
+        return input_tokens + output_tokens

@@ -36,7 +36,11 @@ from app.api.models import get_models
 from app.orchestrator.roundtable import RoundtableOrchestrator
 from app.providers.fake import FakeProvider
 from app.providers.factory import create_provider
+from app.providers.claude_provider import ClaudeProvider
+from app.providers.gemini_provider import GeminiProvider
+from app.providers.glm_provider import GLMProvider
 from app.providers.openai_compatible import OpenAICompatibleProvider
+from app.providers.openai_provider import OpenAIProvider
 from app.providers.capabilities import get_model_capabilities
 from app.providers.response_styles import (
     KIMI_COMPLETENESS_INSTRUCTION,
@@ -441,6 +445,10 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             "kimi": "Kimi",
             "doubao": "Doubao",
             "qwen": "Qwen",
+            "openai": "ChatGPT",
+            "gemini": "Gemini",
+            "claude": "Claude",
+            "glm": "GLM-5",
         }[participant.model]
         return FakeProvider(
             name=display_name,
@@ -748,6 +756,102 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(qwen["provider"], "aliyun")
         self.assertTrue(qwen["enabled"])
         self.assertEqual(qwen["capabilities"]["temperature"]["max"], 2.0)
+
+    async def test_new_providers_appear_in_models_endpoint(self):
+        models = await get_models()
+        by_id = {model["id"]: model for model in models}
+
+        self.assertEqual(by_id["openai"]["name"], "ChatGPT")
+        self.assertEqual(by_id["openai"]["provider"], "openai")
+        self.assertTrue(by_id["openai"]["requires_user_api_key"])
+        self.assertEqual(by_id["gemini"]["name"], "Gemini")
+        self.assertEqual(by_id["gemini"]["provider"], "google")
+        self.assertEqual(by_id["claude"]["name"], "Claude")
+        self.assertEqual(by_id["claude"]["provider"], "anthropic")
+        self.assertEqual(by_id["glm"]["name"], "GLM-5")
+        self.assertEqual(by_id["glm"]["provider"], "zhipu")
+        self.assertNotIn("connection", by_id["openai"])
+
+    def test_new_provider_classes_initialize_from_environment(self):
+        with patch.dict(os.environ, {
+            "OPENAI_API_KEY": "openai-test-key",
+            "OPENAI_MODEL": "gpt-5-test",
+            "GEMINI_API_KEY": "gemini-test-key",
+            "GEMINI_MODEL": "gemini-test",
+            "ANTHROPIC_API_KEY": "claude-test-key",
+            "CLAUDE_MODEL": "claude-test",
+            "GLM_API_KEY": "glm-test-key",
+            "GLM_MODEL": "glm-test",
+        }):
+            openai = create_provider(ParticipantConfig(model="openai"))
+            gemini = create_provider(ParticipantConfig(model="gemini"))
+            claude = create_provider(ParticipantConfig(model="claude"))
+            glm = create_provider(ParticipantConfig(model="glm"))
+
+        self.assertIsInstance(openai, OpenAIProvider)
+        self.assertEqual(openai.name, "ChatGPT")
+        self.assertEqual(openai.model_name, "gpt-5-test")
+        self.assertIsInstance(gemini, GeminiProvider)
+        self.assertEqual(gemini.model_name, "gemini-test")
+        self.assertIsInstance(claude, ClaudeProvider)
+        self.assertEqual(claude.model_name, "claude-test")
+        self.assertIsInstance(glm, GLMProvider)
+        self.assertEqual(glm.model_name, "glm-test")
+
+    async def test_missing_new_provider_key_returns_friendly_error_on_call(self):
+        with patch.dict(os.environ, {
+            "OPENAI_API_KEY": "",
+            "OPENAI_MODEL": "gpt-5-test",
+        }):
+            provider = create_provider(ParticipantConfig(model="openai"))
+
+        with self.assertRaisesRegex(RuntimeError, "API key is not configured"):
+            await provider.generate([
+                ChatMessage(role="user", content="Test missing key"),
+            ])
+
+    async def test_new_providers_can_participate_with_existing_orchestrators(self):
+        request = RoundtableRequest(
+            topic="New provider integration",
+            rounds=1,
+            participants=[
+                {"model": "openai"},
+                {"model": "gemini"},
+                {"model": "claude"},
+                {"model": "glm"},
+            ],
+        )
+        with patch(
+            "app.api.roundtable.create_provider",
+            side_effect=self.fake_provider_for,
+        ):
+            roundtable = await run_roundtable(request)
+
+        chatroom = await create_chatroom(CreateChatRoomRequest(
+            participants=[
+                {"model": "openai"},
+                {"model": "gemini"},
+                {"model": "claude"},
+                {"model": "glm"},
+            ],
+        ))
+        with patch(
+            "app.orchestrator.chatroom.create_provider",
+            side_effect=self.fake_provider_for,
+        ):
+            chat = await send_chatroom_message(
+                chatroom["session_id"],
+                ChatRoomMessageRequest(message="Compare new providers"),
+            )
+
+        self.assertEqual(
+            [turn.speaker for turn in roundtable.turns],
+            ["ChatGPT", "Gemini", "Claude", "GLM-5"],
+        )
+        self.assertEqual(
+            [message.speaker for message in chat.messages],
+            ["ChatGPT", "Gemini", "Claude", "GLM-5"],
+        )
 
     def test_qwen_provider_initializes_from_environment(self):
         output = io.StringIO()
