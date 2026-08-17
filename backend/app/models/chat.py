@@ -250,6 +250,10 @@ class RoundtableTurn(BaseModel):
 
     error: str | None = None
 
+    error_type: str | None = None
+
+    error_detail: str | None = None
+
     truncated: bool = False
 
 

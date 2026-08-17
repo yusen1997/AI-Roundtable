@@ -8,5 +8,5 @@ defineEmits(["account"]);
 </template>
 
 <style scoped>
-.user-nav { position: fixed; z-index: 20; top: 16px; right: 18px; }.user-nav button { display: flex; gap: 8px; align-items: center; padding: 7px 11px; border: 1px solid #cbd5e4; border-radius: 999px; background: rgb(255 255 255 / 94%); color: #344054; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; box-shadow: 0 5px 16px rgb(25 45 75 / 8%); }.user-nav span { display: grid; width: 25px; height: 25px; place-items: center; border-radius: 50%; background: #e8efff; color: #1d4ed8; }
+.user-nav { margin-left: auto; }.user-nav button { display: flex; gap: 8px; align-items: center; padding: 7px 11px; border: 1px solid #cbd5e4; border-radius: 999px; background: rgb(255 255 255 / 94%); color: #344054; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; box-shadow: 0 5px 16px rgb(25 45 75 / 8%); }.user-nav span { display: grid; width: 25px; height: 25px; place-items: center; border-radius: 50%; background: #e8efff; color: #1d4ed8; }
 </style>

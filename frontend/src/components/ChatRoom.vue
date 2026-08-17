@@ -18,6 +18,7 @@ const isCreating = ref(false);
 const isSending = ref(false);
 const thinkingSpeaker = ref("");
 const errorMessage = ref("");
+const errorDetail = ref("");
 
 function insertMention(name) {
   const mention = `@${name}`;
@@ -51,6 +52,7 @@ async function createRoom() {
   if (sessionId.value || isCreating.value || props.participants.length === 0) return;
   isCreating.value = true;
   errorMessage.value = "";
+  errorDetail.value = "";
 
   try {
     const response = await apiFetch("/api/chatroom/create", {
@@ -88,6 +90,7 @@ async function sendMessage() {
   if (!cleanMessage || !sessionId.value || isSending.value) return;
 
   errorMessage.value = "";
+  errorDetail.value = "";
   isSending.value = true;
   message.value = "";
   messages.value.push({
@@ -101,6 +104,7 @@ async function sendMessage() {
   });
 
   try {
+    console.debug("[CHATROOM UI] sending message", { sessionId: sessionId.value, message: cleanMessage });
     const response = await apiFetch(`/api/chatroom/${sessionId.value}/message/stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
@@ -124,6 +128,7 @@ async function sendMessage() {
           .map((line) => line.slice(5).trimStart()).join("\n").trim();
         if (!data) continue;
         const event = JSON.parse(data);
+        console.debug("[CHATROOM UI] SSE event", event);
         if (event.type === "status") thinkingSpeaker.value = event.speaker;
         if (event.type === "token") {
           let streamingMessage = messages.value.findLast(
@@ -160,6 +165,7 @@ async function sendMessage() {
           );
           if (index >= 0 && !messages.value[index].content) messages.value.splice(index, 1);
           errorMessage.value = `${event.speaker}: ${event.message}`;
+          errorDetail.value = event.error_detail || "";
           thinkingSpeaker.value = "";
         }
       }
@@ -171,6 +177,7 @@ async function sendMessage() {
         .map((line) => line.slice(5).trimStart()).join("\n").trim();
       if (data) {
         const event = JSON.parse(data);
+        console.debug("[CHATROOM UI] SSE final event", event);
         if (event.type === "done" && event.message) messages.value.push(event.message);
       }
     }
@@ -199,6 +206,10 @@ async function sendMessage() {
       <p v-if="isCreating || loadingParticipants" class="state">Creating chat room...<br />正在创建群聊……</p>
       <p v-else-if="!participants.length" class="error">No AI participants are available.<br />没有可用的AI参与者。</p>
       <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
+      <details v-if="errorDetail" class="error-details">
+        <summary>Details / 技术详情</summary>
+        <pre>{{ errorDetail }}</pre>
+      </details>
       <p v-if="thinkingSpeaker" class="thinking"><span class="spinner" />{{ thinkingSpeaker }} is thinking... / {{ thinkingSpeaker }} 正在思考……</p>
 
       <template v-if="session">
@@ -243,7 +254,7 @@ async function sendMessage() {
 * { box-sizing: border-box; }
 .chat-page { min-height: 100vh; padding: 36px 18px; background: radial-gradient(circle at 12% 0%, #e8f0ff, transparent 34%), #f3f5f8; color: #172033; font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif; }.chat-shell { width: min(1050px, 100%); display: grid; gap: 18px; margin: 0 auto; padding: 30px; border: 1px solid #dce3ed; border-radius: 18px; background: #fff; box-shadow: 0 12px 38px rgb(25 45 75 / 7%); }
 .page-header { display: grid; gap: 22px; }.back-button { justify-self: start; padding: 8px 12px; border: 1px solid #d5dce7; border-radius: 9px; background: #fff; color: #475467; font: inherit; cursor: pointer; }.title-row { display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; }.eyebrow { color: #2563eb; font-size: 11px; font-weight: 800; letter-spacing: .14em; }h1 { margin: 7px 0 10px; font-size: 36px; line-height: 1.08; }h1 small { color: #526174; font-size: .7em; }.title-row p { margin: 0; color: #667085; line-height: 1.6; }.session-badge { max-width: 270px; padding: 9px 11px; border-radius: 9px; background: #f0f4ff; color: #38558e; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
-.composer { display: grid; gap: 9px; padding: 17px; border: 1px solid #ced9ea; border-radius: 12px; background: #f8faff; }.composer label { font-size: 13px; font-weight: 750; }.composer textarea { width: 100%; min-height: 104px; padding: 12px; border: 1px solid #bdc7d5; border-radius: 9px; color: #172033; font: inherit; line-height: 1.55; resize: vertical; }.composer textarea:focus { border-color: #2563eb; outline: 3px solid rgb(37 99 235 / 12%); }.composer-footer { display: flex; justify-content: space-between; gap: 15px; align-items: center; }.composer-footer span { color: #667085; font-size: 11px; line-height: 1.45; }.composer button { padding: 10px 19px; border: 0; border-radius: 9px; background: #2563eb; color: #fff; font: inherit; font-weight: 750; cursor: pointer; }.composer button:disabled, .back-button:disabled { cursor: not-allowed; opacity: .5; }.state, .error { margin: 0; padding: 12px 14px; border-radius: 9px; line-height: 1.55; }.state { background: #eff6ff; color: #1e40af; }.error { background: #fef2f2; color: #b42318; white-space: pre-line; }
+.composer { display: grid; gap: 9px; padding: 17px; border: 1px solid #ced9ea; border-radius: 12px; background: #f8faff; }.composer label { font-size: 13px; font-weight: 750; }.composer textarea { width: 100%; min-height: 104px; padding: 12px; border: 1px solid #bdc7d5; border-radius: 9px; color: #172033; font: inherit; line-height: 1.55; resize: vertical; }.composer textarea:focus { border-color: #2563eb; outline: 3px solid rgb(37 99 235 / 12%); }.composer-footer { display: flex; justify-content: space-between; gap: 15px; align-items: center; }.composer-footer span { color: #667085; font-size: 11px; line-height: 1.45; }.composer button { padding: 10px 19px; border: 0; border-radius: 9px; background: #2563eb; color: #fff; font: inherit; font-weight: 750; cursor: pointer; }.composer button:disabled, .back-button:disabled { cursor: not-allowed; opacity: .5; }.state, .error { margin: 0; padding: 12px 14px; border-radius: 9px; line-height: 1.55; }.state { background: #eff6ff; color: #1e40af; }.error { background: #fef2f2; color: #b42318; white-space: pre-line; }.error-details { margin: 0; padding: 10px 12px; border: 1px solid #fecaca; border-radius: 9px; background: #fff7f7; color: #667085; font-size: 12px; }.error-details summary { cursor: pointer; font-weight: 750; }.error-details pre { margin: 8px 0 0; max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mention-help { display: grid; gap: 8px; color: #667085; font-size: 12px; line-height: 1.5; }.mention-buttons { display: flex; flex-wrap: wrap; gap: 7px; }.composer .mention-buttons button { padding: 6px 10px; border: 1px solid #bdcbea; background: #fff; color: #2455b2; font-size: 12px; }
 .thinking { display: flex; gap: 9px; align-items: center; margin: 0; padding: 11px 13px; border-radius: 9px; background: #eff6ff; color: #1e40af; }.spinner { width: 15px; height: 15px; border: 2px solid #93c5fd; border-top-color: #2563eb; border-radius: 50%; animation: spin .8s linear infinite; }@keyframes spin { to { transform: rotate(360deg); } }
 .ai-roster { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }.ai-card { display: flex; gap: 13px; padding: 15px; border: 1px solid #d5deeb; border-radius: 12px; background: #fbfcff; }.avatar { display: grid; flex: 0 0 auto; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: #dbeafe; color: #1d4ed8; font-weight: 800; }.avatar-1 { background: #ede9fe; color: #7c3aed; }.avatar-2 { background: #dcfce7; color: #15803d; }.avatar-3 { background: #ffedd5; color: #c2410c; }.ai-card-body { min-width: 0; flex: 1; }.ai-card h2 { margin: 0 0 9px; font-size: 17px; }.ai-card dl { display: grid; gap: 6px; margin: 0; }.ai-card dl div { display: flex; justify-content: space-between; gap: 12px; }.ai-card dt { color: #667085; font-size: 12px; }.ai-card dd { margin: 0; color: #344054; font-size: 12px; font-weight: 700; text-align: right; overflow-wrap: anywhere; }

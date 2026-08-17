@@ -6,6 +6,7 @@ from app.models.chat import (
 )
 
 from app.providers.base import AIProvider
+from app.providers.errors import provider_model, summarize_provider_error
 from app.models.session import RoundSummary, Session
 from app.services.context_builder import build_context
 
@@ -355,11 +356,20 @@ class RoundtableOrchestrator:
             }
         except Exception as error:
             turn.status = "failed"
-            turn.error = str(error)
+            error_info = summarize_provider_error(
+                provider_name=provider.name,
+                model=provider_model(provider),
+                error=error,
+            )
+            turn.error = error_info.message
+            turn.error_type = error_info.error_type
+            turn.error_detail = error_info.detail
             yield {
                 "type": "error",
                 "speaker": provider.name,
                 "message": turn.error,
+                "error_type": turn.error_type,
+                "error_detail": turn.error_detail,
                 "turn": turn,
             }
 
@@ -456,7 +466,14 @@ class RoundtableOrchestrator:
 
                     turn.status = "failed"
 
-                    turn.error = str(error)
+                    error_info = summarize_provider_error(
+                        provider_name=provider.name,
+                        model=provider_model(provider),
+                        error=error,
+                    )
+                    turn.error = error_info.message
+                    turn.error_type = error_info.error_type
+                    turn.error_detail = error_info.detail
 
 
                     return

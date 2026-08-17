@@ -47,23 +47,19 @@ MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
     },
     "openai": {
         "temperature": {
-            "mode": "variable",
-            "supported": True,
-            "default": 0.7,
-            "min": 0.0,
-            "max": 2.0,
+            "mode": "fixed",
+            "value": 1.0,
         },
         "max_tokens": {"mode": "variable", "default": 1500, "min": 500, "max": 8000},
+        "token_parameter": "max_completion_tokens",
     },
     "gpt": {
         "temperature": {
-            "mode": "variable",
-            "supported": True,
-            "default": 0.7,
-            "min": 0.0,
-            "max": 2.0,
+            "mode": "fixed",
+            "value": 1.0,
         },
         "max_tokens": {"mode": "variable", "default": 1500, "min": 500, "max": 8000},
+        "token_parameter": "max_completion_tokens",
     },
     "gemini": {
         "temperature": {
@@ -177,6 +173,10 @@ def adapt_request_parameters(
                 value = max(rule["min"], value)
             if rule.get("max") is not None:
                 value = min(rule["max"], value)
-            adapted[parameter_name] = value
+            if parameter_name == "max_tokens":
+                output_name = capabilities.get("token_parameter", "max_tokens")
+                adapted[output_name] = value
+            else:
+                adapted[parameter_name] = value
 
     return adapted

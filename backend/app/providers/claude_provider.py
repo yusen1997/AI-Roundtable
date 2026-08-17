@@ -30,6 +30,7 @@ class ClaudeProvider(AIProvider):
         self.model = model
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.messages_endpoint = self._normalize_messages_endpoint(self.base_url)
 
     @property
     def model_name(self) -> str:
@@ -53,7 +54,7 @@ class ClaudeProvider(AIProvider):
 
         async with httpx.AsyncClient(timeout=120.0) as client:
             response = await client.post(
-                f"{self.base_url}/messages",
+                self.messages_endpoint,
                 headers=self._headers(),
                 json={
                     "model": self.model,
@@ -125,7 +126,7 @@ class ClaudeProvider(AIProvider):
         async with httpx.AsyncClient(timeout=None) as client:
             async with client.stream(
                 "POST",
-                f"{self.base_url}/messages",
+                self.messages_endpoint,
                 headers=self._headers(),
                 json=payload,
             ) as response:
@@ -258,3 +259,14 @@ class ClaudeProvider(AIProvider):
         if input_tokens is None or output_tokens is None:
             return None
         return input_tokens + output_tokens
+
+    @staticmethod
+    def _normalize_messages_endpoint(base_url: str) -> str:
+        normalized = (base_url or "https://api.anthropic.com").rstrip("/")
+        if normalized.endswith("/v1/messages"):
+            return normalized
+        if normalized.endswith("/v1"):
+            return f"{normalized}/messages"
+        if normalized.endswith("/messages"):
+            return normalized
+        return f"{normalized}/v1/messages"

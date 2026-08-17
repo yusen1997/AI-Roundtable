@@ -1,17 +1,22 @@
 import json
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from app.database.memory import save_discussion
 from app.database.session_memory import (
     create_session,
+    get_messages,
+    get_session,
     save_message,
     save_round_summary,
 )
 
 from app.models.chat import (
+    ChatMessage,
+    ParticipantConfig,
     RoundtableRequest,
     RoundtableResponse,
     RoundtableTurn,
@@ -25,14 +30,20 @@ from app.orchestrator.roundtable import (
 )
 
 from app.providers.factory import create_provider
+from app.providers.errors import provider_model, summarize_provider_error
 from app.auth.dependencies import get_current_user
 from app.models.user import User
+from app.services.context_builder import build_context
 
 
 router = APIRouter(
     prefix="/api/roundtable",
     tags=["Roundtable"],
 )
+
+
+class RetrySummaryRequest(BaseModel):
+    round_number: int = Field(ge=1)
 
 
 def current_user_id(current_user: User | object) -> int | None:
@@ -126,6 +137,58 @@ def build_roundtable_orchestrator(
         max_retries=1,
     )
     return orchestrator, moderator_provider.name if moderator_provider else None
+
+
+def _participant_configs_from_session(session: Session) -> list[ParticipantConfig]:
+    return [
+        ParticipantConfig.model_validate(participant)
+        for participant in session.participants
+    ]
+
+
+def _moderator_config(participants: list[ParticipantConfig]) -> ParticipantConfig:
+    if not participants:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No participants are saved for this discussion.\n"
+                "该讨论没有保存参与者配置。"
+            ),
+        )
+    return next(
+        (
+            participant
+            for participant in reversed(participants)
+            if participant.persona_type == "moderator"
+        ),
+        participants[-1],
+    )
+
+
+def _messages_for_summary_retry(
+    session_id: str,
+    round_number: int,
+    moderator_name: str,
+) -> list[ChatMessage]:
+    stored_messages = get_messages(session_id)
+    current_round_messages = []
+    for message in stored_messages:
+        if (
+            message.role == "assistant"
+            and message.round_number == round_number
+            and message.message_type == "discussion"
+            and message.speaker != moderator_name
+        ):
+            current_round_messages.append(
+                ChatMessage(
+                    role="assistant",
+                    speaker=message.speaker,
+                    content=message.content,
+                    round_number=round_number,
+                    truncated=message.truncated,
+                )
+            )
+    return current_round_messages
 
 
 @router.post(
@@ -289,3 +352,75 @@ async def stream_roundtable(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.post("/{discussion_id}/summary/retry")
+async def retry_round_summary(
+    discussion_id: str,
+    request: RetrySummaryRequest,
+    current_user: User = Depends(get_current_user),
+):
+    session = get_session(discussion_id)
+    if session is None or session.mode != "structured":
+        raise HTTPException(
+            status_code=404,
+            detail="Discussion session not found.\n未找到该讨论会话。",
+        )
+
+    participants = _participant_configs_from_session(session)
+    moderator_config = _moderator_config(participants)
+    provider = create_provider(
+        moderator_config,
+        user_id=current_user_id(current_user),
+    )
+    provider.response_style = "normal"
+
+    current_round_messages = _messages_for_summary_retry(
+        discussion_id,
+        request.round_number,
+        provider.name,
+    )
+    if not current_round_messages:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No completed participant turns found for this round.\n"
+                "该轮没有可用于总结的已完成AI发言。"
+            ),
+        )
+
+    turn = RoundtableTurn(
+        round_number=request.round_number,
+        speaker=provider.name,
+        status="generating",
+    )
+    try:
+        reply = await provider.generate(
+            build_context(
+                session,
+                current_round_messages,
+                original_topic=session.title,
+                include_previous_summary=False,
+            ),
+            discussion_style="meeting",
+        )
+        reply.round_number = request.round_number
+        turn.message = reply
+        turn.status = "completed"
+        turn.truncated = reply.truncated
+        save_completed_turn(discussion_id, turn, is_summary=True)
+    except Exception as error:
+        error_info = summarize_provider_error(
+            provider_name=provider.name,
+            model=provider_model(provider),
+            error=error,
+        )
+        turn.status = "failed"
+        turn.error = error_info.message
+        turn.error_type = error_info.error_type
+        turn.error_detail = error_info.detail
+
+    return {
+        "discussion_id": discussion_id,
+        "turn": turn.model_dump(mode="json"),
+    }

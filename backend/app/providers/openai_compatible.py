@@ -111,6 +111,11 @@ class OpenAICompatibleProvider(AIProvider):
         effective_temperature = effective_parameters.get(
             "temperature"
         )
+        token_parameter = (
+            "max_completion_tokens"
+            if "max_completion_tokens" in effective_parameters
+            else "max_tokens"
+        )
 
 
         start_time = time.perf_counter()
@@ -190,6 +195,10 @@ class OpenAICompatibleProvider(AIProvider):
 
         print(
             f"Effective temperature: {effective_temperature}"
+        )
+
+        print(
+            f"Token Parameter: {token_parameter}"
         )
 
         print(

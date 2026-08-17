@@ -136,7 +136,7 @@ AVAILABLE_PROVIDERS = [
                 "https://generativelanguage.googleapis.com/v1beta/openai"
             ),
             "model_env": "GEMINI_MODEL",
-            "default_model": "gemini-2.5-pro",
+            "default_model": "gemini-3.6-flash",
         },
         "description": "Google Gemini model.",
         "default_persona": {
@@ -158,9 +158,9 @@ AVAILABLE_PROVIDERS = [
         "connection": {
             "api_key_env": "ANTHROPIC_API_KEY",
             "base_url_env": "ANTHROPIC_BASE_URL",
-            "default_base_url": "https://api.anthropic.com/v1",
+            "default_base_url": "https://api.anthropic.com",
             "model_env": "CLAUDE_MODEL",
-            "default_model": "claude-sonnet",
+            "default_model": "claude-sonnet-4-5-20250929",
         },
         "description": "Anthropic Claude model.",
         "default_persona": {

@@ -150,7 +150,10 @@ function removeModel(index) {
               <summary>Advanced Settings / 高级设置 <span class="accordion-arrow">▼</span></summary>
               <label class="temperature-field">
                 <span>Temperature / 温度</span>
-                <span class="temperature-values">
+                <span v-if="isTemperatureFixed(participant)" class="temperature-values fixed-temperature-value">
+                  <small>Temperature / 温度：<strong>{{ Number(actualTemperature(participant)).toFixed(1) }}</strong> 🔒</small>
+                </span>
+                <span v-else class="temperature-values">
                   <small>Requested Temperature / 请求温度：<strong>{{ Number(participant.temperature).toFixed(1) }}</strong></small>
                   <small>Actual Temperature / 实际温度：<strong>{{ Number(actualTemperature(participant)).toFixed(1) }}</strong></small>
                 </span>
@@ -196,41 +199,42 @@ function removeModel(index) {
 
 <style scoped>
 * { box-sizing: border-box; }
-.participant-field { margin-top: 28px; }
+.participant-field { max-width: 100%; margin-top: 28px; overflow-x: hidden; }
 .section-heading { display: flex; justify-content: space-between; gap: 20px; align-items: flex-end; margin-bottom: 14px; }
 h2 { margin: 0 0 4px; color: #172033; font-size: 18px; line-height: 1.35; }
 h2 span { color: #667085; font-size: .88em; }
 .section-heading p { margin: 0; color: #667085; line-height: 1.6; }
 .secondary-button { padding: 9px 14px; border: 1px solid #c6d0df; border-radius: 9px; background: #fff; color: #1d4ed8; font: inherit; font-weight: 700; cursor: pointer; line-height: 1.25; }
-.participant-editor { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 18px; align-items: start; }
-.participant-table, .model-library { border: 1px solid #dce1e8; border-radius: 12px; overflow: hidden; }
-.participant-header, .participant-row { display: grid; grid-template-columns: 135px minmax(300px, 1fr) minmax(190px, .75fr); gap: 14px; align-items: center; }
-.participant-header { padding: 11px 42px 11px 16px; background: #f7f8fa; color: #667085; font-size: 12px; font-weight: 750; line-height: 1.4; }
-.participant-row { position: relative; min-height: 310px; padding: 16px 42px 16px 16px; border-top: 1px solid #e8ebef; }
+.participant-editor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 280px); gap: 16px; align-items: start; max-width: 100%; overflow-x: hidden; }
+.participant-table, .model-library { min-width: 0; border: 1px solid #dce1e8; border-radius: 12px; overflow: hidden; }
+.participant-header, .participant-row { display: grid; grid-template-columns: 86px minmax(260px, 1fr) minmax(220px, 320px); gap: 12px; align-items: center; min-width: 0; }
+.participant-header { padding: 10px 38px 10px 12px; background: #f7f8fa; color: #667085; font-size: 12px; font-weight: 750; line-height: 1.35; }
+.participant-row { position: relative; min-height: 150px; padding: 12px 38px 12px 12px; border-top: 1px solid #e8ebef; }
 .order-cell, .assigned-model, .draggable-model { display: flex; gap: 10px; align-items: center; }
-.order-cell { color: #475467; font-size: 13px; line-height: 1.45; }
-.order-number, .model-mark { display: grid; flex: 0 0 auto; place-items: center; width: 36px; height: 36px; border-radius: 9px; background: #eaf0ff; color: #1d4ed8; font-weight: 800; }
-.persona-card { display: grid; gap: 15px; padding: 16px; border: 1px solid #dce3ee; border-radius: 11px; background: #fbfcfe; }
-.persona-card h3 { margin: 0; color: #172033; font-size: 18px; }
+.order-cell { color: #475467; font-size: 12px; line-height: 1.35; }
+.order-number, .model-mark { display: grid; flex: 0 0 auto; place-items: center; width: 34px; height: 34px; border-radius: 9px; background: #eaf0ff; color: #1d4ed8; font-weight: 800; }
+.persona-card { min-width: 0; display: grid; gap: 10px; padding: 12px; border: 1px solid #dce3ee; border-radius: 11px; background: #fbfcfe; }
+.persona-card h3 { margin: 0; color: #172033; font-size: 16px; }
 .moderator-row { background: #f8f5ff; }.moderator-row .persona-card { border-color: #b9a7e8; background: #fcfaff; }
-.temperature-field, .prompt-field, .persona-field { display: grid; gap: 8px; color: #475467; font-size: 13px; font-weight: 650; }
-.persona-field select { width: 100%; padding: 9px 10px; border: 1px solid #bbc4d0; border-radius: 8px; background: #fff; color: #172033; font: inherit; }
-.advanced-settings { padding-top: 2px; color: #667085; font-size: 13px; }.advanced-settings summary { display: flex; justify-content: space-between; cursor: pointer; font-weight: 700; list-style: none; }.advanced-settings summary::-webkit-details-marker { display: none; }.accordion-arrow { transition: transform .15s ease; }.advanced-settings[open] .accordion-arrow { transform: rotate(180deg); }.advanced-settings[open] { display: grid; gap: 18px; padding: 12px; border: 1px solid #dce3ee; border-radius: 9px; background: #fff; }.advanced-settings .prompt-field small { color: #667085; font-weight: 400; line-height: 1.45; }
+.temperature-field, .prompt-field, .persona-field { display: grid; gap: 7px; color: #475467; font-size: 13px; font-weight: 650; }
+.persona-field select { width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid #bbc4d0; border-radius: 8px; background: #fff; color: #172033; font: inherit; }
+.advanced-settings { padding-top: 0; color: #667085; font-size: 13px; }.advanced-settings summary { display: flex; justify-content: space-between; cursor: pointer; font-weight: 700; list-style: none; }.advanced-settings summary::-webkit-details-marker { display: none; }.accordion-arrow { transition: transform .15s ease; }.advanced-settings[open] .accordion-arrow { transform: rotate(180deg); }.advanced-settings[open] { display: grid; gap: 14px; padding: 10px; border: 1px solid #dce3ee; border-radius: 9px; background: #fff; }.advanced-settings .prompt-field small { color: #667085; font-weight: 400; line-height: 1.45; }
 .temperature-field input { width: 100%; accent-color: #2563eb; }
 .temperature-values { display: flex; flex-wrap: wrap; gap: 8px 18px; color: #667085; font-weight: 500; }
 .temperature-values strong { color: #172033; }
+.fixed-temperature-value strong { color: #1d4ed8; }
 .fixed-badge { justify-self: start; padding: 5px 8px; border-radius: 999px; background: #eef2f6; color: #475467; font-size: 12px; font-weight: 700; }
 .range-labels { display: flex; justify-content: space-between; color: #7b8492; font-weight: 500; line-height: 1.35; }
 .range-labels small:nth-child(2) { text-align: center; }.range-labels small:last-child { text-align: right; }
-.prompt-field textarea { width: 100%; min-height: 96px; padding: 10px; border: 1px solid #bbc4d0; border-radius: 8px; color: #172033; font: inherit; resize: vertical; }.persona-field select:focus, .prompt-field textarea:focus { border-color: #2563eb; outline: 3px solid rgb(37 99 235 / 12%); }
-.model-dropzone { min-height: 80px; display: flex; align-items: center; padding: 10px; border: 1.5px dashed #bdc6d3; border-radius: 10px; background: #fafbfc; transition: .15s ease; }
+.prompt-field textarea { width: 100%; min-height: 82px; padding: 10px; border: 1px solid #bbc4d0; border-radius: 8px; color: #172033; font: inherit; resize: vertical; }.persona-field select:focus, .prompt-field textarea:focus { border-color: #2563eb; outline: 3px solid rgb(37 99 235 / 12%); }
+.model-dropzone { min-width: 0; min-height: 72px; display: flex; align-items: center; padding: 9px; border: 1.5px dashed #bdc6d3; border-radius: 10px; background: #fafbfc; transition: .15s ease; }
 .model-dropzone.is-over { border-color: #2563eb; background: #eff6ff; box-shadow: 0 0 0 3px rgb(37 99 235 / 10%); }.model-dropzone.has-model { border-style: solid; border-color: #c8d5ed; background: #f7f9ff; }
 .drop-hint { width: 100%; color: #8a94a3; font-size: 13px; text-align: center; line-height: 1.5; }.assigned-model { width: 100%; }
 .assigned-model > span:nth-child(2), .draggable-model > span:last-child { min-width: 0; display: grid; gap: 3px; }.assigned-model small, .draggable-model small { color: #667085; font-size: 12px; line-height: 1.4; white-space: pre-line; }
 .assigned-model button, .remove-row { border: 0; background: transparent; color: #8f99a8; font-size: 22px; cursor: pointer; }.assigned-model button { margin-left: auto; }.remove-row { position: absolute; right: 11px; }
-.model-library { padding: 14px; background: #f8f9fb; }.library-heading { display: grid; gap: 4px; margin-bottom: 12px; color: #172033; line-height: 1.4; }.library-heading small { color: #667085; }
-.draggable-model { margin-top: 10px; padding: 12px 9px; border: 1px solid #d8dee8; border-radius: 9px; background: #fff; cursor: grab; user-select: none; }.draggable-model.is-assigned { border-color: #a9bfea; background: #f1f5ff; }.drag-handle { color: #a2aab7; letter-spacing: -3px; }
+.model-library { position: sticky; top: 88px; max-height: calc(100vh - 110px); padding: 14px; overflow-y: auto; overflow-x: hidden; background: #f8f9fb; }.library-heading { position: sticky; top: 0; z-index: 1; display: grid; gap: 4px; margin: -14px -14px 12px; padding: 14px 14px 10px; border-bottom: 1px solid #e5e9f0; background: #f8f9fb; color: #172033; line-height: 1.4; }.library-heading small { color: #667085; }
+.draggable-model { min-width: 0; margin-top: 10px; padding: 10px 9px; border: 1px solid #d8dee8; border-radius: 9px; background: #fff; cursor: grab; user-select: none; }.draggable-model.is-assigned { border-color: #a9bfea; background: #f1f5ff; }.drag-handle { color: #a2aab7; letter-spacing: -3px; }
 button:disabled { cursor: not-allowed; opacity: .5; }.notice { color: #667085; }
-@media (max-width: 950px) { .participant-editor { grid-template-columns: 1fr; }.model-library { grid-row: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }.library-heading { grid-column: 1 / -1; }.draggable-model { margin-top: 0; }.participant-header { display: none; }.participant-row { grid-template-columns: 1fr; min-height: 0; padding: 18px 44px 18px 18px; } }
+@media (max-width: 950px) { .participant-editor { grid-template-columns: minmax(0, 1fr); }.model-library { position: static; grid-row: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; max-height: 360px; }.library-heading { position: static; grid-column: 1 / -1; margin: 0 0 2px; padding: 0 0 8px; }.draggable-model { margin-top: 0; }.participant-header { display: none; }.participant-row { grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 14px 40px 14px 14px; } }
 @media (max-width: 650px) { .section-heading { align-items: flex-start; flex-direction: column; } }
 </style>

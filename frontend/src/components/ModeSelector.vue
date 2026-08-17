@@ -3,7 +3,7 @@ defineProps({
   models: { type: Array, default: () => [] },
   loadingModels: { type: Boolean, default: false },
 });
-defineEmits(["select-structured", "select-open"]);
+defineEmits(["select-structured", "select-open", "select-simulation"]);
 </script>
 
 <template>
@@ -44,7 +44,7 @@ defineEmits(["select-structured", "select-open"]);
             <h2>Simulation<br /><span>模拟模式</span></h2>
             <p>Role-playing and AI simulations.<br />角色扮演和AI模拟。</p>
           </div>
-          <button class="single-action" type="button" disabled>Coming Soon<br /><span>即将开放</span></button>
+          <button class="single-action" type="button" @click="$emit('select-simulation')">Open<br /><span>打开</span></button>
         </article>
       </div>
 
