@@ -1,6 +1,7 @@
 <script setup>
 import { nextTick, ref, watch } from "vue";
 import SessionHistory from "./SessionHistory.vue";
+import ModelIcon from "./ModelIcon.vue";
 import { apiFetch } from "../utils/api.js";
 
 const props = defineProps({
@@ -25,6 +26,10 @@ function insertMention(name) {
   const current = message.value.trimStart();
   if (current.toLowerCase().startsWith(mention.toLowerCase())) return;
   message.value = `${mention} ${current}`;
+}
+
+function mentionLabel(model) {
+  return model.is_custom ? String(model.id).replace(":", "") : model.name;
 }
 
 function modelMetadata(participant) {
@@ -215,9 +220,9 @@ async function sendMessage() {
       <template v-if="session">
         <section class="ai-roster">
           <article v-for="(participant, index) in session.participants" :key="`${participant.model}-${index}`" class="ai-card">
-            <span class="avatar" :class="`avatar-${index % 4}`">{{ modelMetadata(participant).name?.charAt(0) || 'AI' }}</span>
+            <ModelIcon :model="modelMetadata(participant)" :model-id="participant.model" :size="42" />
             <div class="ai-card-body">
-              <h2>{{ modelMetadata(participant).name || participant.model }}</h2>
+              <h2>{{ modelMetadata(participant).name || participant.model }} <em v-if="modelMetadata(participant).is_custom">Custom</em></h2>
               <dl>
                 <div><dt>Model / 模型</dt><dd>{{ participant.model }}</dd></div>
                 <div><dt>Persona / 角色</dt><dd>{{ participant.persona_id || participant.persona_type || 'analyst' }}</dd></div>
@@ -234,7 +239,7 @@ async function sendMessage() {
           <div class="mention-help">
             <span>You can mention AI participants: @DeepSeek @Kimi @all<br />输入 @ 可以指定AI回复：@DeepSeek @Kimi @all</span>
             <div class="mention-buttons">
-              <button v-for="model in models" :key="model.id" type="button" :disabled="isSending" @click="insertMention(model.name)">@{{ model.name }}</button>
+              <button v-for="model in models" :key="model.id" type="button" :disabled="isSending" @click="insertMention(mentionLabel(model))">@{{ model.name }}</button>
               <button type="button" :disabled="isSending" @click="insertMention('all')">@All</button>
             </div>
           </div>
@@ -257,6 +262,6 @@ async function sendMessage() {
 .composer { display: grid; gap: 9px; padding: 17px; border: 1px solid #ced9ea; border-radius: 12px; background: #f8faff; }.composer label { font-size: 13px; font-weight: 750; }.composer textarea { width: 100%; min-height: 104px; padding: 12px; border: 1px solid #bdc7d5; border-radius: 9px; color: #172033; font: inherit; line-height: 1.55; resize: vertical; }.composer textarea:focus { border-color: #2563eb; outline: 3px solid rgb(37 99 235 / 12%); }.composer-footer { display: flex; justify-content: space-between; gap: 15px; align-items: center; }.composer-footer span { color: #667085; font-size: 11px; line-height: 1.45; }.composer button { padding: 10px 19px; border: 0; border-radius: 9px; background: #2563eb; color: #fff; font: inherit; font-weight: 750; cursor: pointer; }.composer button:disabled, .back-button:disabled { cursor: not-allowed; opacity: .5; }.state, .error { margin: 0; padding: 12px 14px; border-radius: 9px; line-height: 1.55; }.state { background: #eff6ff; color: #1e40af; }.error { background: #fef2f2; color: #b42318; white-space: pre-line; }.error-details { margin: 0; padding: 10px 12px; border: 1px solid #fecaca; border-radius: 9px; background: #fff7f7; color: #667085; font-size: 12px; }.error-details summary { cursor: pointer; font-weight: 750; }.error-details pre { margin: 8px 0 0; max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mention-help { display: grid; gap: 8px; color: #667085; font-size: 12px; line-height: 1.5; }.mention-buttons { display: flex; flex-wrap: wrap; gap: 7px; }.composer .mention-buttons button { padding: 6px 10px; border: 1px solid #bdcbea; background: #fff; color: #2455b2; font-size: 12px; }
 .thinking { display: flex; gap: 9px; align-items: center; margin: 0; padding: 11px 13px; border-radius: 9px; background: #eff6ff; color: #1e40af; }.spinner { width: 15px; height: 15px; border: 2px solid #93c5fd; border-top-color: #2563eb; border-radius: 50%; animation: spin .8s linear infinite; }@keyframes spin { to { transform: rotate(360deg); } }
-.ai-roster { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }.ai-card { display: flex; gap: 13px; padding: 15px; border: 1px solid #d5deeb; border-radius: 12px; background: #fbfcff; }.avatar { display: grid; flex: 0 0 auto; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: #dbeafe; color: #1d4ed8; font-weight: 800; }.avatar-1 { background: #ede9fe; color: #7c3aed; }.avatar-2 { background: #dcfce7; color: #15803d; }.avatar-3 { background: #ffedd5; color: #c2410c; }.ai-card-body { min-width: 0; flex: 1; }.ai-card h2 { margin: 0 0 9px; font-size: 17px; }.ai-card dl { display: grid; gap: 6px; margin: 0; }.ai-card dl div { display: flex; justify-content: space-between; gap: 12px; }.ai-card dt { color: #667085; font-size: 12px; }.ai-card dd { margin: 0; color: #344054; font-size: 12px; font-weight: 700; text-align: right; overflow-wrap: anywhere; }
+.ai-roster { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }.ai-card { display: flex; gap: 13px; padding: 15px; border: 1px solid #d5deeb; border-radius: 12px; background: #fbfcff; }.ai-card-body { min-width: 0; flex: 1; }.ai-card h2 { margin: 0 0 9px; font-size: 17px; }.ai-card h2 em { margin-left: 5px; padding: 2px 6px; border-radius: 999px; background: #eef2ff; color: #4338ca; font-size: 10px; font-style: normal; }.ai-card dl { display: grid; gap: 6px; margin: 0; }.ai-card dl div { display: flex; justify-content: space-between; gap: 12px; }.ai-card dt { color: #667085; font-size: 12px; }.ai-card dd { margin: 0; color: #344054; font-size: 12px; font-weight: 700; text-align: right; overflow-wrap: anywhere; }
 @media (max-width: 650px) { .chat-page { padding: 14px 9px; }.chat-shell { padding: 20px 14px; }.title-row, .composer-footer { flex-direction: column; }.session-badge { max-width: 100%; }.composer button { width: 100%; } }
 </style>

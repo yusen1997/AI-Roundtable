@@ -7,6 +7,7 @@ import httpx
 from app.models.chat import ChatMessage
 from app.providers.base import AIProvider
 from app.providers.capabilities import adapt_request_parameters
+from app.providers.capabilities import get_model_capabilities
 from app.providers.response_styles import COMPLETENESS_INSTRUCTION, STYLE_CONFIG
 
 
@@ -53,6 +54,10 @@ class ClaudeProvider(AIProvider):
         start_time = time.perf_counter()
 
         async with httpx.AsyncClient(timeout=120.0) as client:
+            request_max_tokens = effective.get(
+                "max_tokens",
+                self._provider_required_max_tokens(max_tokens),
+            )
             response = await client.post(
                 self.messages_endpoint,
                 headers=self._headers(),
@@ -61,7 +66,7 @@ class ClaudeProvider(AIProvider):
                     "system": self._system_prompt(discussion_style),
                     "messages": self._build_messages(messages),
                     "temperature": effective.get("temperature", self.temperature),
-                    "max_tokens": effective.get("max_tokens", max_tokens),
+                    "max_tokens": request_max_tokens,
                 },
             )
             response.raise_for_status()
@@ -104,7 +109,9 @@ class ClaudeProvider(AIProvider):
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> AsyncGenerator[dict, None]:
-        requested_max_tokens = max_tokens or self._configured_max_tokens()
+        requested_max_tokens = (
+            max_tokens if max_tokens is not None else self._configured_max_tokens()
+        )
         requested_temperature = self.temperature if temperature is None else temperature
         effective = self._effective_parameters(
             requested_max_tokens,
@@ -115,7 +122,10 @@ class ClaudeProvider(AIProvider):
             "system": self._system_prompt(discussion_style),
             "messages": self._build_messages(messages),
             "temperature": effective.get("temperature", requested_temperature),
-            "max_tokens": effective.get("max_tokens", requested_max_tokens),
+            "max_tokens": effective.get(
+                "max_tokens",
+                self._provider_required_max_tokens(requested_max_tokens),
+            ),
             "stream": True,
         }
 
@@ -178,11 +188,15 @@ class ClaudeProvider(AIProvider):
             "content-type": "application/json",
         }
 
-    def _configured_max_tokens(self) -> int:
+    def _configured_max_tokens(self) -> int | None:
         requested = self.max_tokens
         if requested is None:
             style = getattr(self, "response_style", "normal")
+            if style == "unlimited":
+                return None
             requested = STYLE_CONFIG[style]["max_tokens"]
+        if requested is None:
+            return None
         adapted = adapt_request_parameters(
             model=self.model,
             provider_name=self.name,
@@ -190,23 +204,34 @@ class ClaudeProvider(AIProvider):
         )
         return int(adapted.get("max_tokens", requested))
 
+    def _provider_required_max_tokens(self, requested_max_tokens: int | None) -> int:
+        if requested_max_tokens is not None:
+            return requested_max_tokens
+        capability = get_model_capabilities(
+            self.model,
+            self.name,
+        ).get("max_tokens", {})
+        return int(capability.get("max", capability.get("default", 8000)))
+
     def _effective_parameters(
         self,
-        max_tokens: int,
+        max_tokens: int | None,
         *,
         requested_temperature: float | None = None,
     ) -> dict:
+        parameters = {
+            "temperature": (
+                self.temperature
+                if requested_temperature is None
+                else requested_temperature
+            ),
+        }
+        if max_tokens is not None:
+            parameters["max_tokens"] = max_tokens
         return adapt_request_parameters(
             model=self.model,
             provider_name=self.name,
-            parameters={
-                "temperature": (
-                    self.temperature
-                    if requested_temperature is None
-                    else requested_temperature
-                ),
-                "max_tokens": max_tokens,
-            },
+            parameters=parameters,
         )
 
     def _system_prompt(self, discussion_style: str) -> str:

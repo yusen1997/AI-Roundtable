@@ -196,6 +196,30 @@ AVAILABLE_PROVIDERS = [
             "Provide structured analysis with clear reasoning and practical conclusions."
         ),
     },
+    {
+        "id": "minimax",
+        "name": "MiniMax",
+        "provider": "minimax",
+        "adapter": "openai-compatible",
+        "enabled": True,
+        "requires_user_api_key": True,
+        "connection": {
+            "api_key_env": "MINIMAX_API_KEY",
+            "base_url_env": "MINIMAX_BASE_URL",
+            "default_base_url": "https://api.minimaxi.com/v1",
+            "model_env": "MINIMAX_MODEL",
+            "default_model": "MiniMax-M2.7",
+        },
+        "description": "MiniMax OpenAI-compatible reasoning model.",
+        "default_persona": {
+            "role": "General Analyst",
+            "personality": "Balanced, concise, and reasoning focused",
+            "description": "Adds balanced analysis and practical perspectives.",
+        },
+        "default_system_prompt": (
+            "Provide balanced analysis with clear reasoning and practical perspectives."
+        ),
+    },
 ]
 
 

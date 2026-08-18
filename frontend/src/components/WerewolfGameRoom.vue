@@ -1,7 +1,21 @@
-﻿<script setup>
+<script setup>
 import { computed, nextTick, ref, watch } from "vue";
+import ModelIcon from "./ModelIcon.vue";
 
-const PUBLIC_MESSAGE_TYPES = new Set([
+const SOFT_PHASES = [
+  { value: "night", label: "Night / 夜晚" },
+  { value: "wolf_discussion", label: "Wolf Discussion / 狼人讨论" },
+  { value: "seer", label: "Seer / 预言家" },
+  { value: "witch", label: "Witch / 女巫" },
+  { value: "hunter", label: "Hunter / 猎人" },
+  { value: "day", label: "Day / 白天" },
+  { value: "discussion", label: "Discussion / 发言" },
+  { value: "voting", label: "Voting / 投票" },
+  { value: "last_word", label: "Last Word / 遗言" },
+  { value: "custom", label: "Custom / 自定义" },
+];
+
+const PUBLIC_TYPES = new Set([
   "SYSTEM",
   "PUBLIC_MESSAGE",
   "ANNOUNCEMENT",
@@ -12,33 +26,6 @@ const PUBLIC_MESSAGE_TYPES = new Set([
   "VOTE_RESULT",
   "LAST_WORD",
   "GAME_RESULT",
-]);
-
-const NIGHT_PHASES = new Set([
-  "NIGHT",
-  "night",
-  "WOLF_DISCUSSION",
-  "wolf_discussion",
-  "WOLF_KILL",
-  "wolf_kill",
-  "WOLF_ACTION",
-  "wolf_action",
-  "SEER_ACTION",
-  "seer_action",
-  "WITCH_ACTION",
-  "witch_action",
-]);
-const DAY_PHASES = new Set([
-  "DAY",
-  "DAY_ANNOUNCEMENT",
-  "DISCUSSION",
-  "discussion",
-  "VOTING",
-  "voting",
-  "EXECUTE",
-  "execute",
-  "LAST_WORD",
-  "last_word",
 ]);
 
 const props = defineProps({
@@ -52,69 +39,63 @@ const props = defineProps({
 });
 
 const emit = defineEmits([
-  "god-start",
-  "god-advance",
-  "start-vote",
   "refresh-conversation",
   "live",
-  "generate-speech",
-  "generate-vote",
-  "generate-night",
   "send-god-message",
   "open-private-chat",
   "open-wolf-chat",
+  "open-role-chat",
   "send-private-message",
+  "private-ai-reply",
   "close-private-chat",
+  "generate-public-speech",
+  "queue-next",
+  "queue-skip",
+  "queue-stop",
+  "set-soft-phase",
+  "start-v5-vote",
+  "collect-v5-votes",
+  "mark-dead",
+  "mark-alive",
+  "record-wolf-kill",
+  "record-seer-check",
+  "record-witch-action",
+  "confirm-game-end",
 ]);
 
-const showGodView = ref(false);
-const godMessage = ref("");
-const privateMessage = ref("");
+const activeChannel = ref("public");
+const messageDraft = ref("");
+const customStage = ref("");
+const toolSeat = ref(1);
+const toolTarget = ref(1);
+const witchAction = ref("save");
 const messagesRef = ref(null);
-const showNewMessages = ref(false);
 const shouldStickToBottom = ref(true);
+const showNewMessages = ref(false);
 
+const v5 = computed(() => props.state?.conversation_v5 || props.godView?.conversation_v5 || {});
+const queue = computed(() => v5.value.temporary_queue || {});
 const seats = computed(() => {
-  const godSeats = props.godView?.seats || [];
-  if (godSeats.length) {
-    return [...godSeats].sort((a, b) => a.seat_number - b.seat_number);
-  }
-  return (props.state?.alive_players || []).map((seatNumber) => ({
-    seat_number: seatNumber,
-    ai_model: "AI",
-    provider: "ai",
-    persona: "hidden",
-    alive: true,
-  }));
+  const list = props.godView?.seats?.length
+    ? props.godView.seats
+    : (props.state?.alive_players || []).map((seatNumber) => ({
+        seat_number: seatNumber,
+        ai_model: "AI",
+        provider: "ai",
+        persona: "hidden",
+        alive: true,
+      }));
+  return [...list].sort((a, b) => a.seat_number - b.seat_number);
 });
-
-const turn = computed(() => props.state?.turn || props.godView?.turn || {});
-const currentSeat = computed(() => turn.value.current_seat || thinkingSeatNumber.value);
-const gamePhase = computed(() => props.state?.god_phase || props.godView?.god_phase || props.state?.phase || "-");
-const phaseStatus = computed(() => (
-  props.state?.phase_status || props.godView?.phase_status || null
-));
-const sheriffSeat = computed(() => props.state?.sheriff?.sheriff_seat || props.godView?.sheriff?.sheriff_seat || null);
-const aliveCount = computed(() => props.state?.alive_players?.length || 0);
+const aliveSeats = computed(() => seats.value.filter((seat) => seatStatus(seat.seat_number) !== "dead"));
+const aliveCount = computed(() => props.state?.alive_players?.length || aliveSeats.value.length);
 const totalPlayers = computed(() => {
   const alive = props.state?.alive_players?.length || 0;
   const dead = props.state?.dead_players?.length || 0;
   return Math.max(alive + dead, seats.value.length);
 });
-
-const publicMessages = computed(() => (
-  (props.conversation || [])
-    .filter((message) => PUBLIC_MESSAGE_TYPES.has(message.message_type))
-    .map((message) => ({
-      ...message,
-      display_id: message.id || `${message.message_type}-${message.timestamp}-${message.seat_number || "system"}`,
-    }))
-));
-
+const currentSoftPhase = computed(() => v5.value.soft_phase || "night");
 const thinkingSeatNumber = computed(() => {
-  if (turn.value.status === "THINKING" || turn.value.status === "GENERATING") {
-    return turn.value.current_seat || null;
-  }
   const latestThinking = [...props.events].reverse().find((event) => (
     event.event_type === "AI_THINKING" || event.event_type === "AI_GENERATING"
   ));
@@ -130,23 +111,46 @@ const thinkingSeatNumber = computed(() => {
     ? seatNumber
     : null;
 });
-
-const chatMessages = computed(() => {
+const publicMessages = computed(() => (
+  (props.conversation || [])
+    .filter((message) => PUBLIC_TYPES.has(message.message_type))
+    .map((message) => ({
+      ...message,
+      display_id: message.id || `${message.message_type}-${message.timestamp}-${message.seat_number || "system"}`,
+    }))
+));
+const visibleMessages = computed(() => {
+  if (activeChannel.value !== "public") {
+    return (props.privateChat?.messages || []).map((message) => ({
+      ...message,
+      display_id: message.id,
+      message_type: "PRIVATE",
+      seat_number: message.speaker_seat,
+      timestamp: message.created_at,
+    }));
+  }
   const messages = [...publicMessages.value];
   if (thinkingSeatNumber.value) {
     messages.push({
-      display_id: `thinking-${thinkingSeatNumber.value}-${gamePhase.value}`,
+      display_id: `thinking-${thinkingSeatNumber.value}`,
       message_type: "THINKING",
-      speaker: seatModel(thinkingSeatNumber.value),
+      speaker: `Seat ${thinkingSeatNumber.value}`,
       seat_number: thinkingSeatNumber.value,
-      content: "Thinking...\n正在思考...",
+      content: "Thinking...\n正在思考……",
     });
   }
   return messages;
 });
+const channels = computed(() => [
+  { id: "public", label: "Public Hall / 公共大厅", hint: "Everyone sees this / 所有人可见" },
+  { id: "wolf", label: "Wolf Chat / 狼队群聊", hint: "God + wolves / 上帝与狼人" },
+  { id: "seer", label: "Seer / 预言家", hint: "Private / 私聊" },
+  { id: "witch", label: "Witch / 女巫", hint: "Private / 私聊" },
+  { id: "hunter", label: "Hunter / 猎人", hint: "Private / 私聊" },
+]);
 
 watch(
-  () => chatMessages.value.length,
+  () => visibleMessages.value.length,
   async (nextLength, previousLength) => {
     await nextTick();
     if (shouldStickToBottom.value || previousLength === 0) {
@@ -166,21 +170,15 @@ function seatModel(seatNumber) {
   return formatModelName(seat?.ai_model || seat?.provider || "AI");
 }
 
+function seatModelId(seatNumber) {
+  const seat = seats.value.find((item) => item.seat_number === seatNumber);
+  return String(seat?.ai_model || seat?.provider || "").toLowerCase();
+}
+
 function seatStatus(seatNumber) {
   if (props.state?.dead_players?.includes(seatNumber)) return "dead";
   if (props.state?.alive_players?.includes(seatNumber)) return "alive";
-  const seat = seats.value.find((item) => item.seat_number === seatNumber);
-  return seat?.alive === false ? "dead" : "unknown";
-}
-
-function seatPlayerType(seatNumber) {
-  const seat = seats.value.find((item) => item.seat_number === seatNumber);
-  return seat?.player_type || "AI";
-}
-
-function seatPresence(seatNumber) {
-  const seat = seats.value.find((item) => item.seat_number === seatNumber);
-  return seat?.presence_status || "offline";
+  return seats.value.find((seat) => seat.seat_number === seatNumber)?.alive === false ? "dead" : "unknown";
 }
 
 function formatModelName(model) {
@@ -194,45 +192,13 @@ function formatModelName(model) {
     gemini: "Gemini",
     claude: "Claude",
     glm: "GLM-5",
+    minimax: "MiniMax",
   };
   return names[String(model || "").toLowerCase()] || model || "AI";
 }
 
-function readablePhase(phase) {
-  const map = {
-    WAITING_START: "Ready / 准备开始",
-    WOLF_DISCUSSION: "Wolf Discussion / 狼人讨论",
-    wolf_discussion: "Wolf Discussion / 狼人讨论",
-    WOLF_KILL: "Wolf Kill / 狼人确认目标",
-    wolf_kill: "Wolf Kill / 狼人确认目标",
-    NIGHT: "Night / 夜晚",
-    night: "Night / 夜晚",
-    WOLF_ACTION: "Wolf Action / 狼人行动",
-    wolf_action: "Wolf Action / 狼人行动",
-    SEER_ACTION: "Seer Action / 预言家行动",
-    seer_action: "Seer Action / 预言家行动",
-    WITCH_ACTION: "Witch Action / 女巫行动",
-    witch_action: "Witch Action / 女巫行动",
-    DAY_ANNOUNCEMENT: "Day Announcement / 天亮公布",
-    announce_death: "Day Announcement / 天亮公布",
-    DISCUSSION: "Discussion / 发言讨论",
-    discussion: "Discussion / 发言讨论",
-    VOTING: "Voting / 投票",
-    voting: "Voting / 投票",
-    EXECUTE: "Execution / 放逐结算",
-    EXECUTION: "Execution / 放逐结算",
-    execute: "Execution / 放逐结算",
-    execute_player: "Execution / 放逐结算",
-    LAST_WORD: "Last Word / 遗言",
-    last_word: "Last Word / 遗言",
-    GAME_END: "Game End / 游戏结束",
-  };
-  return map[phase] || "In Progress / 进行中";
-}
-function dayNightLabel() {
-  if (NIGHT_PHASES.has(gamePhase.value)) return "Night / 夜晚";
-  if (DAY_PHASES.has(gamePhase.value)) return "Day / 白天";
-  return "Ready / 准备";
+function channelTitle() {
+  return channels.value.find((channel) => channel.id === activeChannel.value)?.label || "Channel / 频道";
 }
 
 function messageTitle(message) {
@@ -240,104 +206,55 @@ function messageTitle(message) {
     return `Seat ${message.seat_number} · ${seatModel(message.seat_number)}`;
   }
   if (message.message_type === "GOD_MESSAGE") return "God / 上帝";
-  if (message.message_type === "SYSTEM") return "System / 系统";
-  if (message.message_type === "SYSTEM_ANNOUNCEMENT") return "System Announcement / 系统公告";
-  if (message.message_type === "ANNOUNCEMENT") return "Announcement / 公告";
-  if (message.message_type === "VOTE_RESULT") return "Vote Result / 投票结果";
+  if (message.message_type === "PRIVATE") return message.speaker || "Private / 私聊";
+  if (message.message_type === "VOTE_RESULT") return "Vote Count / 投票统计";
   if (message.message_type === "LAST_WORD") return `Seat ${message.seat_number || ""} Last Word / 遗言`;
   if (message.message_type === "GAME_RESULT") return "Game Result / 游戏结果";
-  return message.speaker || "Message / 消息";
+  return message.speaker || "System / 系统";
 }
 
-function messageAvatar(message) {
-  if (message.message_type === "PLAYER_SPEECH" || message.message_type === "THINKING") {
-    return `S${message.seat_number}`;
+function selectChannel(channelId) {
+  activeChannel.value = channelId;
+  messageDraft.value = "";
+  if (channelId === "public") {
+    emit("close-private-chat");
+  } else if (channelId === "wolf") {
+    emit("open-wolf-chat");
+  } else {
+    emit("open-role-chat", channelId);
   }
-  if (message.message_type === "GOD_MESSAGE") return "G";
-  if (message.message_type === "VOTE_RESULT") return "V";
-  return "!";
 }
 
-function primaryAction() {
-  const status = phaseStatus.value;
-  if (status?.phase === "WOLF_DISCUSSION") {
-    return { label: "End Wolf Discussion / 结束狼人讨论", event: "generate-night" };
-  }
-  if (status?.phase === "WOLF_KILL") {
-    return { label: "Confirm Wolf Kill / 确认狼人目标", event: "generate-night" };
-  }
-  if (status?.phase === "SEER_ACTION") {
-    return { label: "Let Seer Act / 让预言家行动", event: "generate-night" };
-  }
-  if (status?.phase === "WITCH_ACTION") {
-    return { label: "Let Witch Act / 让女巫行动", event: "generate-night" };
-  }
-  if (status?.phase === "DISCUSSION") {
-    return { label: "Next Speaker / 下一位发言", event: "generate-speech" };
-  }
-  if (status?.phase === "VOTING") {
-    return { label: "Start Vote / 开始投票", event: "generate-vote" };
-  }
-  const phase = gamePhase.value;
-  if (phase === "WAITING_START") {
-    return { label: "Start Game / 开始游戏", event: "god-start" };
-  }
-  if (["NIGHT", "night", "WOLF_ACTION", "wolf_action", "SEER_ACTION", "seer_action", "WITCH_ACTION", "witch_action"].includes(phase)) {
-    return { label: "Generate Night Action / 生成夜晚行动", event: "generate-night" };
-  }
-  if (phase === "DISCUSSION" || phase === "discussion") {
-    return { label: "Next Speaker / 下一位发言", event: "generate-speech" };
-  }
-  if (["SHERIFF_SIGNUP", "SHERIFF_SPEECH", "SHERIFF_VOTING", "SHERIFF_RESULT", "SHERIFF_BADGE_DECISION"].includes(phase)) {
-    return { label: "Continue Sheriff Flow / 继续警长流程", event: "god-advance" };
-  }
-  if (phase === "VOTING" || phase === "voting") {
-    return { label: "Start AI Vote / 开始 AI 投票", event: "generate-vote" };
-  }
-  return { label: "Advance Phase / 推进阶段", event: "god-advance" };
-}
-function secondaryActions() {
-  const phase = gamePhase.value;
-  if (["WOLF_ACTION", "wolf_action", "NIGHT", "night"].includes(phase)) {
-    return [
-      { label: "Wolf Group Chat / 狼队群聊", event: "open-wolf-chat" },
-      { label: "Advance / 推进", event: "god-advance" },
-    ];
-  }
-  if (phase === "DISCUSSION" || phase === "discussion") {
-    return [
-      { label: "Refresh Chat / 刷新大厅", event: "refresh-conversation" },
-      { label: "Live Events / 实时事件", event: "live" },
-    ];
-  }
-  if (phase === "VOTING" || phase === "voting") {
-    return [
-      { label: "Manual Vote / 手动投票", event: "start-vote" },
-      { label: "Advance / 推进", event: "god-advance" },
-    ];
-  }
-  return [
-    { label: "Refresh Chat / 刷新大厅", event: "refresh-conversation" },
-    { label: "Live Events / 实时事件", event: "live" },
-  ];
-}
-
-function submitGodMessage() {
-  const content = godMessage.value.trim();
+function submitMessage() {
+  const content = messageDraft.value.trim();
   if (!content) return;
-  emit("send-god-message", content);
-  godMessage.value = "";
+  if (activeChannel.value === "public") {
+    emit("send-god-message", content);
+  } else if (props.privateChat?.id) {
+    emit("send-private-message", { chatId: props.privateChat.id, content });
+  }
+  messageDraft.value = "";
 }
 
-function openSeatChat(seatNumber) {
-  emit("open-private-chat", { seatNumber });
+function requestAiReply() {
+  if (activeChannel.value === "public") {
+    emit("generate-public-speech", toolSeat.value);
+  } else if (props.privateChat?.id) {
+    emit("private-ai-reply", { chatId: props.privateChat.id, seat: toolSeat.value });
+  }
 }
 
-function submitPrivateMessage() {
-  const content = privateMessage.value.trim();
-  if (!content || !props.privateChat?.id) return;
-  emit("send-private-message", { chatId: props.privateChat.id, content });
-  privateMessage.value = "";
+function quickMention(seatNumber) {
+  activeChannel.value = "public";
+  messageDraft.value = `@Seat${seatNumber} `;
+}
+
+function onSoftPhaseChange(event) {
+  emit("set-soft-phase", { phase: event.target.value, customStage: customStage.value });
+}
+
+function applyCustomStage() {
+  emit("set-soft-phase", { phase: "custom", customStage: customStage.value || "Custom" });
 }
 
 function onMessagesScroll() {
@@ -358,97 +275,100 @@ function scrollMessagesToBottom() {
 
 <template>
   <section class="game-room">
-    <header class="status-bar">
+    <header class="hero">
       <div>
-        <span class="eyebrow">AI Werewolf / AI狼人杀</span>
-        <h2>Day {{ state?.day || 1 }} · {{ dayNightLabel() }}</h2>
+        <span class="eyebrow">Conversation Hosted Mode / 对话主持模式</span>
+        <h2>Werewolf Public Hall<br /><span>狼人杀公共大厅</span></h2>
+        <p>God hosts through conversation. Tools only record what has happened.<br />上帝通过聊天主持，工具只记录已经发生的事。</p>
       </div>
-      <div class="status-pills">
-        <span>{{ readablePhase(gamePhase) }}</span>
+      <div class="hero-pills">
         <span>Alive {{ aliveCount }}/{{ totalPlayers }} · 存活 {{ aliveCount }}/{{ totalPlayers }}</span>
-        <span v-if="currentSeat">Current Seat {{ currentSeat }} · {{ seatModel(currentSeat) }}</span>
+        <span>{{ v5.soft_phase_label || "Night / 夜晚" }}</span>
+        <span>{{ liveStatus }}</span>
       </div>
     </header>
 
-    <section v-if="phaseStatus" class="phase-bar">
-      <div class="phase-summary">
-        <div>
-          <span class="eyebrow">Game Phase / 游戏阶段</span>
-          <h3>{{ phaseStatus.phase_display_name }}</h3>
-          <p>{{ phaseStatus.god_hint }}</p>
-        </div>
-        <div class="phase-next">
-          <span>Next / 下一步</span>
-          <strong>{{ phaseStatus.next_phase_display_name || "Game End / 游戏结束" }}</strong>
-        </div>
-      </div>
-      <div class="phase-progress">
-        <span
-          v-for="step in phaseStatus.progress"
-          :key="step.phase"
-          class="phase-step"
-          :class="step.status"
-        >
-          <i>{{ step.status === "completed" ? "✓" : "" }}</i>
-          {{ step.label }}
-        </span>
-      </div>
-    </section>
-
     <section class="room-grid">
-      <aside class="seat-column">
-        <div class="panel-heading">
-          <h3>Seats / 玩家席位</h3>
-          <button type="button" class="ghost small" @click="showGodView = !showGodView">
-            {{ showGodView ? "Player View / 玩家视角" : "God View / 上帝视角" }}
+      <aside class="left-panel">
+        <section class="panel-block">
+          <h3>Channels / 频道</h3>
+          <button
+            v-for="channel in channels"
+            :key="channel.id"
+            type="button"
+            class="channel-button"
+            :class="{ active: activeChannel === channel.id }"
+            @click="selectChannel(channel.id)"
+          >
+            <strong>{{ channel.label }}</strong>
+            <small>{{ channel.hint }}</small>
+            <i v-if="channel.id !== 'public' && privateChat?.chat_type === channel.id">●</i>
           </button>
-        </div>
+        </section>
 
-        <article
-          v-for="seat in seats"
-          :key="seat.seat_number"
-          class="seat-card"
-          :class="[seatStatus(seat.seat_number), { active: currentSeat === seat.seat_number }]"
-          @click="openSeatChat(seat.seat_number)"
-        >
-          <div class="avatar">S{{ seat.seat_number }}</div>
-          <div class="seat-text">
-            <strong>S{{ seat.seat_number }} · {{ seatModel(seat.seat_number) }}</strong>
-            <span>{{ seatStatus(seat.seat_number) === "dead" ? "Dead / 已出局" : "Alive / 存活" }}</span>
-            <small v-if="showGodView">Role / 身份：{{ seatRole(seat.seat_number) }}</small>
-            <small v-else>Role hidden / 身份隐藏</small>
-          </div>
-        </article>
+        <section class="panel-block">
+          <h3>Seats / 玩家</h3>
+          <article
+            v-for="seat in seats"
+            :key="seat.seat_number"
+            class="seat-card"
+            :class="seatStatus(seat.seat_number)"
+          >
+            <ModelIcon :model-id="seatModelId(seat.seat_number)" :name="seatModel(seat.seat_number)" :size="36" />
+            <div>
+              <strong>S{{ seat.seat_number }} · {{ seatModel(seat.seat_number) }}</strong>
+              <span>{{ seatStatus(seat.seat_number) === "dead" ? "Dead / 已出局" : "Alive / 存活" }}</span>
+              <small>Role / 身份：{{ seatRole(seat.seat_number) }}</small>
+            </div>
+            <button type="button" @click="quickMention(seat.seat_number)">@</button>
+          </article>
+        </section>
       </aside>
 
-      <main class="public-chat">
+      <main class="chat-panel">
         <header class="chat-header">
           <div>
-            <h3>Public Hall / 公共大厅</h3>
-            <p>Only player-facing messages are shown here. / 这里只显示玩家可见内容。</p>
+            <h3>{{ channelTitle() }}</h3>
+            <p v-if="activeChannel === 'public'">
+              Public knowledge comes from this hall and God announcements only.
+              <br />
+              公开信息只来自公共大厅与上帝公告。
+            </p>
+            <p v-else>
+              Private channel. Hidden content is not shown in Public Hall.
+              <br />
+              私密频道，内容不会泄露到公共大厅。
+            </p>
           </div>
-          <span class="live-status">{{ liveStatus }}</span>
+          <button type="button" class="ghost small" @click="$emit('refresh-conversation')">Refresh / 刷新</button>
         </header>
 
         <div ref="messagesRef" class="messages" @scroll="onMessagesScroll">
           <article
-            v-for="message in chatMessages"
+            v-for="message in visibleMessages"
             :key="message.display_id"
             class="message"
             :class="message.message_type"
           >
-            <div class="message-avatar">{{ messageAvatar(message) }}</div>
+            <div class="message-avatar">
+              <ModelIcon
+                v-if="message.message_type === 'PLAYER_SPEECH' || message.message_type === 'THINKING'"
+                :model-id="seatModelId(message.seat_number)"
+                :name="seatModel(message.seat_number)"
+                :size="42"
+              />
+              <span v-else>{{ message.message_type === "GOD_MESSAGE" ? "G" : "#" }}</span>
+            </div>
             <div class="message-body">
               <strong>{{ messageTitle(message) }}</strong>
               <p>{{ message.content }}</p>
-              <span v-if="message.message_type === 'THINKING'" class="spinner" aria-hidden="true"></span>
+              <span v-if="message.message_type === 'THINKING'" class="spinner" />
             </div>
           </article>
-
-          <p v-if="!chatMessages.length" class="empty-chat">
-            No public messages yet. Start the game or send a God message.
+          <p v-if="!visibleMessages.length" class="empty-chat">
+            No messages yet. God can start with “天黑请闭眼。”
             <br />
-            暂无公共消息。可以开始游戏，或以上帝身份发言。
+            暂无消息。上帝可以先说：“天黑请闭眼。”
           </p>
         </div>
 
@@ -456,541 +376,155 @@ function scrollMessagesToBottom() {
           New messages / 新消息
         </button>
 
-        <form class="god-input" @submit.prevent="submitGodMessage">
+        <form class="message-input" @submit.prevent="submitMessage">
           <input
-            v-model="godMessage"
+            v-model="messageDraft"
             type="text"
-            placeholder="Message players... / 向玩家发言..."
+            :placeholder="activeChannel === 'public' ? 'God message, @Seat4, @all... / 上帝发言、@Seat4、@all...' : 'God private message... / 上帝私聊...'"
           />
           <button type="submit">Send / 发送</button>
         </form>
       </main>
 
       <aside class="god-panel">
-        <h3>God Control / 上帝控制台</h3>
-        <section class="current-turn">
-          <strong>Current Turn / 当前行动</strong>
-          <span>Seat / 席位：{{ currentSeat || "-" }}</span>
-          <span>Model / 模型：{{ currentSeat ? seatModel(currentSeat) : "-" }}</span>
-          <span>Role / 身份：{{ turn.role || (currentSeat ? seatRole(currentSeat) : "-") }}</span>
-          <span>Status / 状态：{{ turn.status || "WAITING" }}</span>
+        <section class="assistant-card">
+          <span class="eyebrow">God Assistant / 上帝助手</span>
+          <h3>{{ v5.soft_phase_label || "Night / 夜晚" }}</h3>
+          <p>{{ v5.suggested_next_step || "Host freely. The system will only suggest and record." }}</p>
         </section>
 
-        <button type="button" class="primary" @click="$emit(primaryAction().event)">
-          {{ primaryAction().label }}
-        </button>
-        <button
-          v-for="action in secondaryActions()"
-          :key="action.event"
-          type="button"
-          class="secondary"
-          @click="$emit(action.event)"
-        >
-          {{ action.label }}
-        </button>
+        <section v-if="queue.active" class="assistant-card queue-card">
+          <h3>Temporary Queue / 临时发言队列</h3>
+          <p>Current speaker: Seat {{ queue.current || "-" }}<br />Next: Seat {{ queue.next || "-" }}</p>
+          <div class="tool-grid">
+            <button type="button" @click="$emit('queue-next')">Next Speaker / 下一位</button>
+            <button type="button" class="secondary" @click="$emit('queue-skip')">Skip / 跳过</button>
+            <button type="button" class="secondary" @click="$emit('queue-stop')">Stop / 停止</button>
+          </div>
+        </section>
+
+        <section class="assistant-card">
+          <h3>Current Stage / 当前提示阶段</h3>
+          <select :value="currentSoftPhase" @change="onSoftPhaseChange">
+            <option v-for="phase in SOFT_PHASES" :key="phase.value" :value="phase.value">{{ phase.label }}</option>
+          </select>
+          <div class="inline-row">
+            <input v-model="customStage" type="text" placeholder="Custom stage / 自定义阶段" />
+            <button type="button" class="secondary" @click="applyCustomStage">Set / 设置</button>
+          </div>
+        </section>
+
+        <section class="assistant-card">
+          <h3>God Tools / 上帝记录工具</h3>
+          <label>Seat / 席位 <input v-model.number="toolSeat" type="number" min="1" /></label>
+          <label>Target / 目标 <input v-model.number="toolTarget" type="number" min="1" /></label>
+          <div class="tool-grid">
+            <button type="button" @click="requestAiReply">Generate Reply / 生成发言</button>
+            <button type="button" class="secondary" @click="$emit('start-v5-vote')">Start Vote / 开始收票</button>
+            <button type="button" class="secondary" @click="$emit('collect-v5-votes')">Collect AI Votes / AI投票</button>
+            <button type="button" class="secondary" @click="$emit('mark-dead', { seat: toolSeat })">Mark Dead / 标记出局</button>
+            <button type="button" class="secondary" @click="$emit('mark-alive', { seat: toolSeat })">Mark Alive / 标记存活</button>
+            <button type="button" class="secondary" @click="$emit('record-wolf-kill', { actorSeat: toolSeat, target: toolTarget })">Record Wolf Kill / 记录狼刀</button>
+            <button type="button" class="secondary" @click="$emit('record-seer-check', { actorSeat: toolSeat, target: toolTarget })">Record Seer Check / 记录查验</button>
+          </div>
+          <div class="inline-row">
+            <select v-model="witchAction">
+              <option value="save">Save / 救</option>
+              <option value="poison">Poison / 毒</option>
+              <option value="skip">Skip / 不用药</option>
+            </select>
+            <button type="button" class="secondary" @click="$emit('record-witch-action', { actorSeat: toolSeat, actionType: witchAction, target: toolTarget })">
+              Record Witch / 记录女巫
+            </button>
+          </div>
+        </section>
+
+        <section class="assistant-card">
+          <h3>Vote Count / 投票统计</h3>
+          <p v-if="Object.keys(v5.vote_counts || {}).length">
+            <span v-for="(count, target) in v5.vote_counts" :key="target">Seat {{ target }}: {{ count }} vote(s)<br /></span>
+          </p>
+          <p v-else>No votes recorded yet.<br />暂无投票。</p>
+        </section>
+
+        <section v-if="v5.possible_winner" class="assistant-card warning">
+          <h3>Possible Game End / 可能已满足胜利条件</h3>
+          <p>System detects possible winner: {{ v5.possible_winner }}.<br />系统检测到可能获胜方：{{ v5.possible_winner }}。</p>
+          <button type="button" @click="$emit('confirm-game-end', { winningTeam: v5.possible_winner })">
+            Confirm Game End / 确认结束
+          </button>
+        </section>
+
+        <button type="button" class="ghost" @click="$emit('live')">Live Events / 实时事件</button>
       </aside>
     </section>
-
-    <aside v-if="privateChat || privateChatLoading" class="private-panel">
-      <header>
-        <div>
-          <h3>
-            {{ privateChat?.chat_type === "wolf" ? "Wolf Group Chat / 狼队群聊" : "Private Chat / 私聊" }}
-          </h3>
-          <p v-if="privateChat">
-            Participants / 参与者：{{ privateChat.participants?.map((seat) => `S${seat}`).join(", ") }}
-          </p>
-        </div>
-        <button type="button" class="ghost small" @click="$emit('close-private-chat')">Close / 关闭</button>
-      </header>
-
-      <div class="private-messages">
-        <p v-if="privateChatLoading">Loading private chat... / 加载私聊中...</p>
-        <article v-for="message in privateChat?.messages || []" :key="message.id" class="private-message">
-          <strong>{{ message.speaker }}</strong>
-          <p>{{ message.content }}</p>
-        </article>
-        <p v-if="privateChat && !privateChat.messages?.length" class="empty-chat">
-          No private messages yet. / 暂无私聊消息。
-        </p>
-      </div>
-
-      <form v-if="privateChat" class="god-input" @submit.prevent="submitPrivateMessage">
-        <input
-          v-model="privateMessage"
-          type="text"
-          placeholder="Send private message... / 发送私聊消息..."
-        />
-        <button type="submit">Send / 发送</button>
-      </form>
-    </aside>
   </section>
 </template>
 
 <style scoped>
 * { box-sizing: border-box; }
-
-.game-room {
-  width: 100%;
-  max-width: 100vw;
-  overflow-x: hidden;
-  display: grid;
-  gap: 16px;
-  color: #152033;
-}
-
-.status-bar,
-.seat-column,
-.public-chat,
-.god-panel,
-.private-panel {
+.game-room { display: grid; gap: 16px; color: #152033; }
+.hero, .left-panel, .chat-panel, .god-panel, .assistant-card {
   min-width: 0;
   border: 1px solid #dce3ed;
   border-radius: 18px;
   background: #fff;
-  box-shadow: 0 14px 30px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 14px 30px rgba(15, 23, 42, .06);
 }
-
-.status-bar {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  align-items: center;
-  padding: 18px 20px;
-}
-
-.phase-bar {
-  display: grid;
-  gap: 14px;
-  padding: 16px 18px;
-  border: 1px solid #d8d5ff;
-  border-radius: 18px;
-  background: linear-gradient(135deg, #faf7ff, #f4f7ff);
-  box-shadow: 0 12px 26px rgba(88, 80, 236, 0.08);
-}
-
-.phase-summary {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  align-items: flex-start;
-}
-
-.phase-summary p {
-  margin-top: 4px;
-  color: #586174;
-  font-size: 13px;
-  line-height: 1.45;
-}
-
-.phase-next {
-  min-width: 190px;
-  display: grid;
-  gap: 4px;
-  padding: 10px 12px;
-  border-radius: 14px;
-  background: #fff;
-  border: 1px solid #e1e7f0;
-}
-
-.phase-next span {
-  color: #64748b;
-  font-size: 12px;
-  font-weight: 800;
-}
-
-.phase-next strong {
-  color: #4c1d95;
-  font-size: 13px;
-}
-
-.phase-progress {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.phase-step {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 10px;
-  border-radius: 999px;
-  background: #edf2f7;
-  color: #64748b;
-  font-size: 12px;
-  font-weight: 760;
-}
-
-.phase-step i {
-  width: 14px;
-  min-width: 14px;
-  font-style: normal;
-  text-align: center;
-}
-
-.phase-step.completed {
-  background: #ecfdf5;
-  color: #047857;
-}
-
-.phase-step.current {
-  background: #ede9fe;
-  color: #5b21b6;
-  box-shadow: inset 0 0 0 1px #c4b5fd;
-}
-
-.eyebrow {
-  display: block;
-  margin-bottom: 4px;
-  color: #7c3aed;
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: .04em;
-  text-transform: uppercase;
-}
-
-h2, h3, p { margin: 0; }
-h2 { font-size: 24px; color: #172033; }
-h3 { color: #172033; }
-
-.status-pills {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.status-pills span,
-.live-status {
-  max-width: 100%;
-  padding: 7px 10px;
-  border-radius: 999px;
-  background: #f4f0ff;
-  color: #5b21b6;
-  font-size: 12px;
-  font-weight: 750;
-  overflow-wrap: anywhere;
-}
-
-.room-grid {
+.hero { display: flex; justify-content: space-between; gap: 18px; padding: 20px; align-items: center; }
+.hero h2, h3, p { margin: 0; }
+.hero h2 { font-size: 26px; color: #172033; line-height: 1.25; }
+.hero h2 span, .hero p { color: #667085; }
+.hero p { margin-top: 6px; line-height: 1.55; }
+.eyebrow { display: block; margin-bottom: 5px; color: #7c3aed; font-size: 12px; font-weight: 850; letter-spacing: .04em; text-transform: uppercase; }
+.hero-pills { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.hero-pills span { padding: 8px 10px; border-radius: 999px; background: #f4f0ff; color: #5b21b6; font-size: 12px; font-weight: 800; }
+.room-grid { display: grid; grid-template-columns: 250px minmax(0, 1fr) 310px; gap: 16px; align-items: start; }
+.left-panel, .god-panel { display: grid; gap: 14px; padding: 14px; }
+.panel-block { display: grid; gap: 9px; }
+.channel-button, .seat-card {
   width: 100%;
-  max-width: 100vw;
   min-width: 0;
   display: grid;
-  grid-template-columns: minmax(220px, 250px) minmax(0, 1fr) minmax(260px, 310px);
-  gap: 16px;
-  overflow-x: hidden;
-}
-
-.seat-column,
-.god-panel {
-  min-height: 520px;
-  padding: 16px;
-}
-
-.panel-heading,
-.chat-header,
-.private-panel header {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: flex-start;
-}
-
-.seat-column {
-  display: grid;
-  align-content: start;
-  gap: 10px;
-}
-
-.seat-card {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
-  gap: 10px;
-  align-items: center;
+  gap: 3px;
   padding: 10px;
   border: 1px solid #e1e7f0;
   border-radius: 14px;
   background: #fbfcfe;
-  cursor: pointer;
-  transition: border-color .16s ease, transform .16s ease, background .16s ease;
+  color: #172033;
+  text-align: left;
 }
-
-.seat-card:hover,
-.seat-card.active {
-  border-color: #8b5cf6;
-  background: #f7f3ff;
-  transform: translateY(-1px);
-}
-
-.seat-card.dead {
-  opacity: .56;
-  background: #f4f4f5;
-}
-
-.avatar,
-.message-avatar {
-  display: grid;
-  place-items: center;
-  border-radius: 999px;
-  background: #edf3ff;
-  color: #1d4ed8;
-  font-weight: 850;
-  flex: none;
-}
-
-.avatar {
-  width: 38px;
-  height: 38px;
-}
-
-.seat-text {
-  min-width: 0;
-  display: grid;
-  gap: 2px;
-}
-
-.seat-text strong,
-.message-body strong {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-.seat-text span,
-.seat-text small,
-.chat-header p,
-.private-panel p {
-  color: #667085;
-  font-size: 12px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.public-chat {
-  min-height: 640px;
-  min-width: 0;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  gap: 12px;
-  padding: 16px;
-  overflow: hidden;
-}
-
-.messages {
-  min-width: 0;
-  display: grid;
-  align-content: start;
-  gap: 12px;
-  max-height: 660px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 2px 4px 2px 0;
-}
-
-.message {
-  width: 100%;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: 42px minmax(0, 1fr);
-  gap: 12px;
-  padding: 13px;
-  border: 1px solid #e1e7f0;
-  border-radius: 16px;
-  background: #f8fafc;
-}
-
-.message-avatar {
-  width: 42px;
-  height: 42px;
-}
-
+.channel-button { position: relative; cursor: pointer; }
+.channel-button.active { border-color: #8b5cf6; background: #f7f3ff; }
+.channel-button small, .seat-card span, .seat-card small, .chat-header p, .assistant-card p, label { color: #667085; font-size: 12px; line-height: 1.45; }
+.channel-button i { position: absolute; right: 10px; top: 10px; color: #7c3aed; font-style: normal; }
+.seat-card { grid-template-columns: 38px minmax(0, 1fr) auto; align-items: center; }
+.seat-card.dead { opacity: .56; background: #f4f4f5; }
+.seat-card button { min-height: 30px; padding: 4px 8px; border-radius: 999px; }
+.chat-panel { min-height: 720px; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px; padding: 16px; }
+.chat-header { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.messages { display: grid; align-content: start; gap: 12px; max-height: 660px; overflow-y: auto; padding-right: 4px; }
+.message { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 12px; padding: 13px; border: 1px solid #e1e7f0; border-radius: 16px; background: #f8fafc; }
 .message.PLAYER_SPEECH { background: #eef4ff; }
-.message.THINKING { background: #f8fafc; border-style: dashed; color: #667085; }
+.message.THINKING { background: #f8fafc; border-style: dashed; }
 .message.GOD_MESSAGE { background: #f4f0ff; }
-.message.ANNOUNCEMENT, .message.SYSTEM { background: #f6f8fb; }
-.message.VOTE_RESULT, .message.LAST_WORD, .message.GAME_RESULT { background: #fff7ed; }
-
-.message-body {
-  min-width: 0;
-  position: relative;
-}
-
-.message-body p,
-.private-message p {
-  margin-top: 6px;
-  color: #344054;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-.spinner {
-  display: inline-block;
-  width: 16px;
-  height: 16px;
-  margin-top: 8px;
-  border: 2px solid #c7d2fe;
-  border-top-color: #4f46e5;
-  border-radius: 999px;
-  animation: spin .8s linear infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
-.empty-chat {
-  padding: 18px;
-  border: 1px dashed #d0d5dd;
-  border-radius: 14px;
-  color: #667085;
-  text-align: center;
-}
-
-.new-messages {
-  justify-self: center;
-  min-height: 34px;
-  margin-top: -4px;
-  padding: 6px 12px;
-  border: 1px solid #bfdbfe;
-  border-radius: 999px;
-  background: #eff6ff;
-  color: #1d4ed8;
-  font-weight: 800;
-}
-
-.god-input {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 10px;
-}
-
-input {
-  min-width: 0;
-  min-height: 42px;
-  padding: 10px 12px;
-  border: 1px solid #d0d5dd;
-  border-radius: 12px;
-  font: inherit;
-  outline: none;
-}
-
-input:focus {
-  border-color: #7c3aed;
-  box-shadow: 0 0 0 3px rgba(124, 58, 237, .12);
-}
-
-.god-panel {
-  display: grid;
-  align-content: start;
-  gap: 10px;
-}
-
-.current-turn {
-  min-width: 0;
-  display: grid;
-  gap: 5px;
-  padding: 12px;
-  border: 1px solid #e9d5ff;
-  border-radius: 14px;
-  background: #faf5ff;
-  color: #5b21b6;
-  font-size: 13px;
-}
-
-.current-turn span {
-  color: #475467;
-  overflow-wrap: anywhere;
-}
-
-button {
-  min-height: 40px;
-  padding: 9px 12px;
-  border: 1px solid #7c3aed;
-  border-radius: 11px;
-  background: #7c3aed;
-  color: #fff;
-  font: inherit;
-  font-weight: 780;
-  cursor: pointer;
-}
-
-.secondary,
-.ghost {
-  background: #fff;
-  color: #5b21b6;
-}
-
-.ghost {
-  border-color: #d8b4fe;
-}
-
-.small {
-  min-height: 32px;
-  padding: 6px 9px;
-  font-size: 12px;
-}
-
-.private-panel {
-  min-width: 0;
-  padding: 16px;
-}
-
-.private-messages {
-  display: grid;
-  gap: 10px;
-  max-height: 260px;
-  margin: 14px 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.private-message {
-  min-width: 0;
-  padding: 11px 12px;
-  border: 1px solid #e1e7f0;
-  border-radius: 13px;
-  background: #fbfcfe;
-}
-
-@media (max-width: 1080px) {
-  .room-grid {
-    grid-template-columns: minmax(190px, 230px) minmax(0, 1fr);
-  }
-  .god-panel {
-    grid-column: 1 / -1;
-    min-height: auto;
-  }
-}
-
-@media (max-width: 760px) {
-  .status-bar,
-  .panel-heading,
-  .chat-header,
-  .private-panel header {
-    display: grid;
-    justify-content: stretch;
-  }
-  .status-pills {
-    justify-content: flex-start;
-  }
-  .room-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .seat-column,
-  .public-chat,
-  .god-panel {
-    min-height: auto;
-  }
-  .god-input {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
+.message.PRIVATE { background: #fff7ed; }
+.message-avatar { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 999px; background: #edf3ff; color: #1d4ed8; font-weight: 850; }
+.message-body { min-width: 0; }
+.message-body p { margin-top: 6px; color: #344054; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.spinner { display: inline-block; width: 16px; height: 16px; margin-top: 8px; border: 2px solid #c7d2fe; border-top-color: #4f46e5; border-radius: 999px; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.empty-chat { padding: 18px; border: 1px dashed #d0d5dd; border-radius: 14px; color: #667085; text-align: center; }
+.new-messages { justify-self: center; min-height: 34px; margin-top: -4px; padding: 6px 12px; border: 1px solid #bfdbfe; border-radius: 999px; background: #eff6ff; color: #1d4ed8; }
+.message-input, .inline-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+.assistant-card { display: grid; gap: 10px; padding: 13px; box-shadow: none; }
+.assistant-card.warning { border-color: #fdba74; background: #fff7ed; }
+.tool-grid { display: grid; gap: 8px; }
+input, select { min-width: 0; min-height: 40px; padding: 9px 10px; border: 1px solid #d0d5dd; border-radius: 11px; font: inherit; }
+button { min-height: 40px; padding: 9px 12px; border: 1px solid #7c3aed; border-radius: 11px; background: #7c3aed; color: #fff; font: inherit; font-weight: 800; cursor: pointer; }
+.secondary, .ghost { background: #fff; color: #5b21b6; }
+.ghost { border-color: #d8b4fe; }
+.small { min-height: 32px; padding: 6px 9px; font-size: 12px; }
+@media (max-width: 1120px) { .room-grid { grid-template-columns: 230px minmax(0, 1fr); } .god-panel { grid-column: 1 / -1; } }
+@media (max-width: 760px) { .hero, .chat-header { display: grid; } .hero-pills { justify-content: flex-start; } .room-grid { grid-template-columns: minmax(0, 1fr); } .message-input, .inline-row { grid-template-columns: minmax(0, 1fr); } }
 </style>
-
-

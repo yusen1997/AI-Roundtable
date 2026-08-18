@@ -516,13 +516,13 @@ class ConversationFirstWerewolfController:
     def _is_human(self, seat_number: int) -> bool:
         return self.engine.player_types.get(seat_number, "AI") == "HUMAN"
 
-    @staticmethod
-    def _default_agent_factory(seat):
+    def _default_agent_factory(self, seat):
         from app.simulation.games.werewolf.llm_agent import LLMWerewolfAgent
 
         if seat.ai_model:
             return LLMWerewolfAgent(
                 model_id=seat.ai_model,
                 persona_type=seat.persona or "analyst",
+                user_id=getattr(seat, "owner_user_id", None) or getattr(self.engine, "god_owner_user_id", None),
             )
         return HeuristicWerewolfAgent()

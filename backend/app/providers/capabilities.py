@@ -101,6 +101,17 @@ MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         },
         "max_tokens": {"mode": "variable", "default": 1500, "min": 500, "max": 8000},
     },
+    "minimax": {
+        "temperature": {
+            "mode": "variable",
+            "supported": True,
+            "default": 1.0,
+            "min": 0.0,
+            "max": 2.0,
+        },
+        "max_tokens": {"mode": "variable", "default": 1500, "min": 500, "max": 204800},
+        "token_parameter": "max_completion_tokens",
+    },
 }
 
 
@@ -175,6 +186,8 @@ def adapt_request_parameters(
                 value = min(rule["max"], value)
             if parameter_name == "max_tokens":
                 output_name = capabilities.get("token_parameter", "max_tokens")
+                if output_name == "omit":
+                    continue
                 adapted[output_name] = value
             else:
                 adapted[parameter_name] = value

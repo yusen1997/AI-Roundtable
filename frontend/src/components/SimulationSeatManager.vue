@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from "vue";
+import ModelIcon from "./ModelIcon.vue";
 
 const props = defineProps({
   models: { type: Array, default: () => [] },
@@ -94,6 +95,10 @@ watch(
 
 function modelName(modelId) {
   return props.models.find((model) => model.id === modelId)?.name || "Empty / 空";
+}
+
+function modelById(modelId) {
+  return props.models.find((model) => model.id === modelId);
 }
 
 function resizeSeats(count) {
@@ -199,7 +204,15 @@ function randomizeAll() {
       <article v-for="seat in orderedSeats" :key="seat.id" class="seat-card">
         <header>
           <strong>Seat {{ seat.seatNumber }}</strong>
-          <span>{{ modelName(seat.modelId) }}</span>
+          <span class="seat-model">
+            <ModelIcon
+              v-if="seat.modelId"
+              :model="modelById(seat.modelId)"
+              :model-id="seat.modelId"
+              :size="24"
+            />
+            {{ modelName(seat.modelId) }}
+          </span>
         </header>
 
         <label>
@@ -207,7 +220,7 @@ function randomizeAll() {
           <select v-model="seat.modelId">
             <option value="">Empty / 空</option>
             <option v-for="model in models" :key="model.id" :value="model.id">
-              {{ model.name }}
+              {{ model.name }}{{ model.is_custom ? " [Custom]" : "" }}
             </option>
           </select>
         </label>
@@ -264,6 +277,7 @@ p { margin: 0; color: #667085; line-height: 1.55; }
 .seat-list { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .seat-card { display: grid; gap: 13px; padding: 15px; border: 1px solid #d8e0ec; border-radius: 12px; background: #fbfcfe; }
 .seat-card header { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.seat-model { display: inline-flex; gap: 7px; align-items: center; min-width: 0; }
 .seat-card header span { color: #667085; font-size: 13px; }
 label { display: grid; gap: 6px; color: #475467; font-size: 13px; font-weight: 700; }
 select { width: 100%; padding: 9px 10px; border: 1px solid #bbc4d0; border-radius: 8px; background: #fff; color: #172033; font: inherit; }

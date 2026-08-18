@@ -52,6 +52,9 @@ class OpenAICompatibleProvider(AIProvider):
         model: str,
         temperature: float = 0.7,
         max_tokens: int | None = None,
+        capabilities: dict | None = None,
+        supports_streaming: bool = True,
+        supports_system_prompt: bool = True,
     ) -> None:
 
 
@@ -62,6 +65,9 @@ class OpenAICompatibleProvider(AIProvider):
 
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.capabilities = capabilities
+        self.supports_streaming = supports_streaming
+        self.supports_system_prompt = supports_system_prompt
 
 
 
@@ -100,13 +106,11 @@ class OpenAICompatibleProvider(AIProvider):
             max_tokens=max_tokens,
         )
 
-        effective_parameters = adapt_request_parameters(
-            model=self.model,
-            provider_name=self.name,
-            parameters={
-                "temperature": self.temperature,
-                "max_tokens": max_tokens,
-            },
+        effective_parameters = self._adapt_request_parameters(
+            self._request_parameters(
+                temperature=self.temperature,
+                max_tokens=max_tokens,
+            ),
         )
         effective_temperature = effective_parameters.get(
             "temperature"
@@ -114,7 +118,7 @@ class OpenAICompatibleProvider(AIProvider):
         token_parameter = (
             "max_completion_tokens"
             if "max_completion_tokens" in effective_parameters
-            else "max_tokens"
+            else "max_tokens" if "max_tokens" in effective_parameters else "none"
         )
 
 
@@ -347,27 +351,84 @@ class OpenAICompatibleProvider(AIProvider):
 
 
 
-    def _configured_max_tokens(self) -> int:
-        capability = get_model_capabilities(
-            self.model, self.name
-        ).get("max_tokens", {})
+    def _configured_max_tokens(self) -> int | None:
+        capability = self._capabilities().get("max_tokens", {})
         requested = getattr(self, "max_tokens", None)
         if requested is None:
             style = getattr(self, "response_style", "normal")
+            if style == "unlimited":
+                return None
             if self._is_kimi_model():
                 requested = KIMI_STYLE_TOKEN_LIMITS[style]
             else:
                 requested = STYLE_CONFIG[style]["max_tokens"]
-        adapted = adapt_request_parameters(
-            model=self.model,
-            provider_name=self.name,
-            parameters={"max_tokens": requested},
+        if requested is None:
+            return None
+        adapted = self._adapt_request_parameters({"max_tokens": requested})
+        return int(
+            adapted.get(
+                "max_tokens",
+                adapted.get("max_completion_tokens", requested),
+            )
         )
-        return int(adapted.get("max_tokens", requested))
 
     def _is_kimi_model(self) -> bool:
         identity = f"{self.name} {self.model}".lower()
         return "kimi" in identity or "moonshot" in identity
+
+    @staticmethod
+    def _request_parameters(
+        *,
+        temperature: float,
+        max_tokens: int | None,
+    ) -> dict:
+        parameters = {"temperature": temperature}
+        if max_tokens is not None:
+            parameters["max_tokens"] = max_tokens
+        return parameters
+
+    def _capabilities(self) -> dict:
+        return getattr(self, "capabilities", None) or get_model_capabilities(
+            self.model,
+            self.name,
+        )
+
+    def _adapt_request_parameters(self, parameters: dict) -> dict:
+        capabilities = getattr(self, "capabilities", None)
+        if capabilities is None:
+            return adapt_request_parameters(
+                model=self.model,
+                provider_name=self.name,
+                parameters=parameters,
+            )
+
+        adapted: dict = {}
+        for parameter_name, requested_value in parameters.items():
+            if parameter_name == "temperature":
+                rule = capabilities.get("temperature", {"mode": "variable"})
+                mode = rule.get("mode", "variable")
+                if mode == "fixed":
+                    adapted["temperature"] = rule.get("value", requested_value)
+                elif mode in {"unsupported", "omit"}:
+                    continue
+                else:
+                    value = requested_value
+                    if rule.get("min") is not None:
+                        value = max(rule["min"], value)
+                    if rule.get("max") is not None:
+                        value = min(rule["max"], value)
+                    adapted["temperature"] = value
+                continue
+
+            if parameter_name == "max_tokens":
+                token_parameter = capabilities.get("token_parameter", "max_tokens")
+                if token_parameter == "omit":
+                    continue
+                adapted[token_parameter] = requested_value
+                continue
+
+            adapted[parameter_name] = requested_value
+        return adapted
 
     async def stream_chat(
         self,
@@ -377,7 +438,22 @@ class OpenAICompatibleProvider(AIProvider):
         max_tokens: int | None = None,
     ):
         self._ensure_api_key_configured()
-        requested_max_tokens = max_tokens or self._configured_max_tokens()
+        if not getattr(self, "supports_streaming", True):
+            reply = await self.generate(messages, discussion_style=discussion_style)
+            yield {
+                "type": "token",
+                "content": reply.content,
+            }
+            yield {
+                "type": "done",
+                "content": reply.content,
+                "finish_reason": reply.finish_reason,
+                "truncated": reply.truncated,
+            }
+            return
+        requested_max_tokens = (
+            max_tokens if max_tokens is not None else self._configured_max_tokens()
+        )
         requested_temperature = (
             self.temperature if temperature is None else temperature
         )
@@ -386,13 +462,11 @@ class OpenAICompatibleProvider(AIProvider):
             discussion_style,
             max_tokens=requested_max_tokens,
         )
-        effective_parameters = adapt_request_parameters(
-            model=self.model,
-            provider_name=self.name,
-            parameters={
-                "temperature": requested_temperature,
-                "max_tokens": requested_max_tokens,
-            },
+        effective_parameters = self._adapt_request_parameters(
+            self._request_parameters(
+                temperature=requested_temperature,
+                max_tokens=requested_max_tokens,
+            ),
         )
 
         async def request_stream(request_messages):
@@ -491,21 +565,29 @@ class OpenAICompatibleProvider(AIProvider):
     ) -> list[dict[str, str]]:
 
 
-        api_messages = [
-            {
-                "role": "system",
-                "content": self._system_prompt(
-                    discussion_style,
-                ),
-            }
-        ]
-
-        if max_tokens is None:
-            max_tokens = self._configured_max_tokens()
-        api_messages.append({
-            "role": "system",
-            "content": self._response_style_instruction(),
-        })
+        persona_system_content = self._system_prompt(discussion_style)
+        response_instruction_content = self._response_style_instruction()
+        combined_system_content = (
+            persona_system_content
+            + "\n\n"
+            + response_instruction_content
+        )
+        api_messages = []
+        supports_system_prompt = getattr(self, "supports_system_prompt", True)
+        prepend_system_to_next_user = not supports_system_prompt
+        if supports_system_prompt:
+            api_messages.append(
+                {
+                    "role": "system",
+                    "content": persona_system_content,
+                }
+            )
+            api_messages.append(
+                {
+                    "role": "system",
+                    "content": response_instruction_content,
+                }
+            )
 
 
 
@@ -514,11 +596,15 @@ class OpenAICompatibleProvider(AIProvider):
 
 
             if message.role == "user":
+                content = message.content
+                if prepend_system_to_next_user:
+                    content = f"{combined_system_content}\n\nUser message:\n{content}"
+                    prepend_system_to_next_user = False
 
                 api_messages.append(
                     {
                         "role": "user",
-                        "content": message.content,
+                        "content": content,
                     }
                 )
 

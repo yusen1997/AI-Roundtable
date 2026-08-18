@@ -47,6 +47,7 @@ from app.api.models import get_models
 from app.orchestrator.roundtable import RoundtableOrchestrator
 from app.providers.fake import FakeProvider
 from app.providers.factory import create_provider
+from app.providers.credentials import resolve_provider_credentials
 from app.providers.claude_provider import ClaudeProvider
 from app.providers.gemini_provider import GeminiProvider
 from app.providers.glm_provider import GLMProvider
@@ -554,6 +555,7 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             "gemini": "Gemini",
             "claude": "Claude",
             "glm": "GLM-5",
+            "minimax": "MiniMax",
         }[participant.model]
         return FakeProvider(
             name=display_name,
@@ -632,6 +634,7 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             ("Kimi", "kimi-k3", "detailed", 5000),
             ("Qwen", "qwen-plus", "detailed", 3000),
             ("Doubao", "doubao-seed", "normal", 1500),
+            ("MiniMax", "MiniMax-M2.7", "detailed", 3000),
         )
         for name, model, style, max_tokens in expected:
             provider, completions = self.make_openai_provider(
@@ -643,7 +646,12 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             ])
 
             call = completions.calls[0]
-            self.assertEqual(call["max_tokens"], max_tokens)
+            token_parameter = (
+                "max_completion_tokens"
+                if name in {"ChatGPT", "MiniMax"}
+                else "max_tokens"
+            )
+            self.assertEqual(call[token_parameter], max_tokens)
             self.assertEqual(call["messages"][1]["role"], "system")
             self.assertIn(STYLE_CONFIG[style]["instruction"], call["messages"][1]["content"])
             if name == "Kimi":
@@ -654,6 +662,69 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
         )
         kimi.max_tokens = 6000
         self.assertEqual(kimi._configured_max_tokens(), 5000)
+
+    async def test_unlimited_response_style_omits_openai_compatible_token_budget(self):
+        for name, model in (
+            ("DeepSeek", "deepseek-chat"),
+            ("ChatGPT", "gpt-5"),
+            ("Kimi", "kimi-k3"),
+            ("MiniMax", "MiniMax-M2.7"),
+        ):
+            provider, completions = self.make_openai_provider(
+                "Discuss clearly.",
+                name=name,
+                model=model,
+            )
+            provider.response_style = "unlimited"
+
+            await provider.generate([
+                ChatMessage(role="user", content="Reply naturally."),
+            ])
+
+            call = completions.calls[0]
+            self.assertNotIn("max_tokens", call)
+            self.assertNotIn("max_completion_tokens", call)
+            self.assertIn(
+                STYLE_CONFIG["unlimited"]["instruction"],
+                call["messages"][1]["content"],
+            )
+
+    async def test_unlimited_stream_omits_openai_compatible_token_budget(self):
+        provider, completions = self.make_openai_provider(
+            "Discuss clearly.",
+            responses=[("OK", "stop")],
+            name="ChatGPT",
+            model="gpt-5",
+        )
+        provider.response_style = "unlimited"
+
+        events = [
+            event
+            async for event in provider.stream_chat([
+                ChatMessage(role="user", content="Reply exactly: OK")
+            ])
+        ]
+
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertNotIn("max_tokens", completions.calls[0])
+        self.assertNotIn("max_completion_tokens", completions.calls[0])
+        self.assertEqual(completions.calls[0]["temperature"], 1.0)
+
+    def test_claude_unlimited_uses_provider_safe_required_max_tokens(self):
+        provider = object.__new__(ClaudeProvider)
+        provider.name = "Claude"
+        provider.system_prompt = "Discuss clearly."
+        provider.model = "claude-sonnet"
+        provider.temperature = 0.7
+        provider.max_tokens = None
+        provider.response_style = "unlimited"
+
+        self.assertIsNone(provider._configured_max_tokens())
+        self.assertEqual(provider._provider_required_max_tokens(None), 8000)
+        self.assertIn(
+            STYLE_CONFIG["unlimited"]["instruction"],
+            provider._system_prompt("meeting"),
+        )
 
     async def test_openai_compatible_stream_chat_yields_tokens_and_done(self):
         provider, completions = self.make_openai_provider(
@@ -731,6 +802,7 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             ("Kimi", "kimi-k3", 1.0),
             ("DeepSeek", "deepseek-chat", 0.7),
             ("Qwen", "qwen-plus", 0.7),
+            ("MiniMax", "MiniMax-M2.7", 0.7),
         )
         for name, model, temperature in expected:
             provider, completions = self.make_openai_provider(
@@ -905,6 +977,14 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             get_model_capabilities("doubao", "Doubao")["max_tokens"]["default"],
             2000,
         )
+        self.assertEqual(
+            get_model_capabilities("MiniMax-M2.7", "MiniMax")["token_parameter"],
+            "max_completion_tokens",
+        )
+        self.assertEqual(
+            get_model_capabilities("MiniMax-M2.7")["temperature"]["max"],
+            2.0,
+        )
 
     async def test_models_endpoint_returns_capability_metadata(self):
         models = await get_models()
@@ -921,6 +1001,7 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_id["deepseek"]["provider"], "openai-compatible")
         self.assertEqual(by_id["kimi"]["capabilities"]["max_tokens"]["default"], 2000)
         self.assertEqual(by_id["doubao"]["capabilities"]["max_tokens"]["default"], 2000)
+        self.assertEqual(by_id["minimax"]["capabilities"]["max_tokens"]["max"], 204800)
         self.assertTrue(by_id["deepseek"]["enabled"])
         self.assertNotIn("connection", by_id["deepseek"])
 
@@ -958,6 +1039,9 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_id["claude"]["provider"], "anthropic")
         self.assertEqual(by_id["glm"]["name"], "GLM-5")
         self.assertEqual(by_id["glm"]["provider"], "zhipu")
+        self.assertEqual(by_id["minimax"]["name"], "MiniMax")
+        self.assertEqual(by_id["minimax"]["provider"], "minimax")
+        self.assertTrue(by_id["minimax"]["requires_user_api_key"])
         self.assertNotIn("connection", by_id["openai"])
         self.assertEqual(
             by_id["openai"]["capabilities"]["temperature"],
@@ -1013,11 +1097,14 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             "CLAUDE_MODEL": "claude-test",
             "GLM_API_KEY": "glm-test-key",
             "GLM_MODEL": "glm-test",
+            "MINIMAX_API_KEY": "minimax-test-key",
+            "MINIMAX_MODEL": "MiniMax-M2.7-test",
         }):
             openai = create_provider(ParticipantConfig(model="openai"))
             gemini = create_provider(ParticipantConfig(model="gemini"))
             claude = create_provider(ParticipantConfig(model="claude"))
             glm = create_provider(ParticipantConfig(model="glm"))
+            minimax = create_provider(ParticipantConfig(model="minimax"))
 
         self.assertIsInstance(openai, OpenAIProvider)
         self.assertEqual(openai.name, "ChatGPT")
@@ -1028,6 +1115,9 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(claude.model_name, "claude-test")
         self.assertIsInstance(glm, GLMProvider)
         self.assertEqual(glm.model_name, "glm-test")
+        self.assertIsInstance(minimax, OpenAICompatibleProvider)
+        self.assertEqual(minimax.name, "MiniMax")
+        self.assertEqual(minimax.model_name, "MiniMax-M2.7-test")
 
     async def test_missing_new_provider_key_returns_friendly_error_on_call(self):
         with patch.dict(os.environ, {
@@ -1041,6 +1131,18 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
                 ChatMessage(role="user", content="Test missing key"),
             ])
 
+    async def test_missing_minimax_key_returns_friendly_error_on_call(self):
+        with patch.dict(os.environ, {
+            "MINIMAX_API_KEY": "",
+            "MINIMAX_MODEL": "MiniMax-M2.7-test",
+        }):
+            provider = create_provider(ParticipantConfig(model="minimax"))
+
+        with self.assertRaisesRegex(RuntimeError, "API key is not configured"):
+            await provider.generate([
+                ChatMessage(role="user", content="Test missing MiniMax key"),
+            ])
+
     async def test_new_providers_can_participate_with_existing_orchestrators(self):
         request = RoundtableRequest(
             topic="New provider integration",
@@ -1050,6 +1152,7 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
                 {"model": "gemini"},
                 {"model": "claude"},
                 {"model": "glm"},
+                {"model": "minimax"},
             ],
         )
         with patch(
@@ -1064,6 +1167,7 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
                 {"model": "gemini"},
                 {"model": "claude"},
                 {"model": "glm"},
+                {"model": "minimax"},
             ],
         ))
         with patch(
@@ -1077,11 +1181,11 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             [turn.speaker for turn in roundtable.turns],
-            ["ChatGPT", "Gemini", "Claude", "GLM-5"],
+            ["ChatGPT", "Gemini", "Claude", "GLM-5", "MiniMax"],
         )
         self.assertEqual(
             [message.speaker for message in chat.messages],
-            ["ChatGPT", "Gemini", "Claude", "GLM-5"],
+            ["ChatGPT", "Gemini", "Claude", "GLM-5", "MiniMax"],
         )
 
     def test_qwen_provider_initializes_from_environment(self):
@@ -1213,6 +1317,112 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             "ep-20260805174546-6m888",
         )
 
+    def test_minimax_provider_initializes_from_environment(self):
+        with patch.dict(os.environ, {
+            "MINIMAX_API_KEY": "minimax-secret-test-value",
+            "MINIMAX_BASE_URL": "https://api.minimax.io/v1",
+            "MINIMAX_MODEL": "MiniMax-M2.7-test",
+        }), patch(
+            "app.providers.factory.OpenAICompatibleProvider"
+        ) as provider_class:
+            create_provider(ParticipantConfig(model="minimax"))
+
+        kwargs = provider_class.call_args.kwargs
+        self.assertEqual(kwargs["name"], "MiniMax")
+        self.assertEqual(kwargs["api_key"], "minimax-secret-test-value")
+        self.assertEqual(kwargs["base_url"], "https://api.minimax.io/v1")
+        self.assertEqual(kwargs["model"], "MiniMax-M2.7-test")
+
+    async def test_minimax_normal_chat_uses_supported_parameters(self):
+        provider, completions = self.make_openai_provider(
+            "Discuss clearly.",
+            name="MiniMax",
+            model="MiniMax-M2.7",
+            temperature=0.7,
+        )
+
+        reply = await provider.generate([
+            ChatMessage(role="user", content="Reply exactly: OK"),
+        ])
+
+        call = completions.calls[0]
+        self.assertEqual(reply.speaker, "MiniMax")
+        self.assertEqual(call["model"], "MiniMax-M2.7")
+        self.assertEqual(call["temperature"], 0.7)
+        self.assertEqual(call["max_completion_tokens"], 1500)
+        self.assertNotIn("max_tokens", call)
+
+    async def test_minimax_stream_chat_uses_supported_parameters(self):
+        provider, completions = self.make_openai_provider(
+            "Discuss clearly.",
+            responses=[("OK", "stop")],
+            name="MiniMax",
+            model="MiniMax-M2.7",
+            temperature=1.5,
+        )
+
+        events = [
+            event
+            async for event in provider.stream_chat([
+                ChatMessage(role="user", content="Reply exactly: OK"),
+            ])
+        ]
+
+        call = completions.calls[0]
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertEqual(call["temperature"], 1.5)
+        self.assertEqual(call["max_completion_tokens"], 1500)
+        self.assertTrue(call["stream"])
+        self.assertNotIn("max_tokens", call)
+
+    def test_minimax_provider_factory_prefers_user_key_over_env_fallback(self):
+        user = create_user(
+            username=f"minimax-user-key-{uuid.uuid4().hex}",
+            password_hash="hash",
+        )
+        with patch.dict(os.environ, {
+            "API_KEY_ENCRYPTION_SECRET": "test-secret-for-minimax-user-key",
+            "MINIMAX_API_KEY": "minimax-server-env-key",
+            "MINIMAX_MODEL": "MiniMax-M2.7-test",
+        }):
+            create_or_update_api_key(user.id, "minimax", "minimax-user-personal-key")
+            with patch("app.providers.factory.OpenAICompatibleProvider") as provider_class:
+                create_provider(ParticipantConfig(model="minimax"), user_id=user.id)
+
+        self.assertEqual(
+            provider_class.call_args.kwargs["api_key"],
+            "minimax-user-personal-key",
+        )
+
+    def test_minimax_provider_factory_uses_env_fallback_when_user_key_missing(self):
+        user = create_user(
+            username=f"minimax-fallback-key-{uuid.uuid4().hex}",
+            password_hash="hash",
+        )
+        with patch.dict(os.environ, {
+            "API_KEY_ENCRYPTION_SECRET": "test-secret-for-minimax-fallback",
+            "MINIMAX_API_KEY": "minimax-server-fallback-key",
+            "MINIMAX_MODEL": "MiniMax-M2.7-test",
+        }):
+            with patch("app.providers.factory.OpenAICompatibleProvider") as provider_class:
+                create_provider(ParticipantConfig(model="minimax"), user_id=user.id)
+
+        self.assertEqual(
+            provider_class.call_args.kwargs["api_key"],
+            "minimax-server-fallback-key",
+        )
+
+    def test_minimax_key_is_not_logged_during_provider_creation(self):
+        output = io.StringIO()
+        with patch.dict(os.environ, {
+            "MINIMAX_API_KEY": "minimax-secret-value-that-must-not-leak",
+            "MINIMAX_MODEL": "MiniMax-M2.7-test",
+        }):
+            with redirect_stdout(output):
+                create_provider(ParticipantConfig(model="minimax"))
+
+        self.assertNotIn("minimax-secret-value-that-must-not-leak", output.getvalue())
+
     async def test_two_models_complete_two_rounds_in_order(self):
         providers = [
             FakeProvider(
@@ -1294,6 +1504,12 @@ class RoundtableTests(unittest.IsolatedAsyncioTestCase):
             "participants": [{"model": "deepseek"}],
         })
         self.assertEqual(modern.response_style, "detailed")
+        unlimited = RoundtableRequest.model_validate({
+            "topic": "Test topic",
+            "response_style": "unlimited",
+            "participants": [{"model": "deepseek"}],
+        })
+        self.assertEqual(unlimited.response_style, "unlimited")
 
     def test_model_name_is_always_provider_identity(self):
         participant = ParticipantConfig.model_validate(

@@ -1,6 +1,8 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { assignModerator, ensureModeratorLast, insertBeforeModerator } from "../utils/participantOrder.js";
+import { filterModels } from "../utils/modelSearch.js";
+import ModelIcon from "./ModelIcon.vue";
 
 const PERSONA_OPTIONS = [
   { value: "analyst", label: "Analyst / 分析师" },
@@ -21,9 +23,12 @@ const props = defineProps({
 
 const draggedModelId = ref("");
 const dragOverIndex = ref(null);
+const suppressClickAssign = ref(false);
+const modelSearch = ref("");
 const assignedModelIds = computed(
   () => new Set(participants.value.map((participant) => participant.modelId).filter(Boolean)),
 );
+const filteredModels = computed(() => filterModels(props.models, modelSearch.value));
 
 watch(
   participants,
@@ -52,7 +57,7 @@ function actualTemperature(participant) {
 
 function newParticipant(model = null) {
   return {
-    modelId: model?.id || "",
+    modelId: model?.id || null,
     temperature: model?.capabilities?.temperature?.default ?? 0.7,
     personaType: "analyst",
     customInstruction: "",
@@ -60,12 +65,17 @@ function newParticipant(model = null) {
 }
 
 function startDragging(modelId) {
-  if (!props.disabled) draggedModelId.value = modelId;
+  if (props.disabled) return;
+  draggedModelId.value = modelId;
+  suppressClickAssign.value = true;
 }
 
 function stopDragging() {
   draggedModelId.value = "";
   dragOverIndex.value = null;
+  window.setTimeout(() => {
+    suppressClickAssign.value = false;
+  }, 0);
 }
 
 function dropModel(index) {
@@ -74,7 +84,18 @@ function dropModel(index) {
 
   const target = participants.value[index];
   target.modelId = modelId;
+  const model = modelById(modelId);
+  if (model) target.temperature = model.capabilities?.temperature?.default ?? target.temperature;
   stopDragging();
+}
+
+function assignModelToFirstAvailableSeat(modelId) {
+  if (!modelId || props.disabled || suppressClickAssign.value) return;
+  const target = participants.value.find((participant) => !participant.modelId);
+  if (!target) return;
+  target.modelId = modelId;
+  const model = modelById(modelId);
+  if (model) target.temperature = model.capabilities?.temperature?.default ?? target.temperature;
 }
 
 function adjustTemperature(participant, event) {
@@ -108,7 +129,11 @@ function removeParticipant(index) {
 }
 
 function removeModel(index) {
-  if (!props.disabled) participants.value[index].modelId = "";
+  if (!props.disabled) participants.value[index].modelId = null;
+}
+
+function clearModelSearch() {
+  modelSearch.value = "";
 }
 </script>
 
@@ -176,11 +201,11 @@ function removeModel(index) {
 
           <div class="model-dropzone" :class="{ 'is-over': dragOverIndex === index, 'has-model': participant.modelId }" @dragenter.prevent="dragOverIndex = index" @dragover.prevent="dragOverIndex = index" @dragleave="dragOverIndex = null" @drop.prevent="dropModel(index)">
             <div v-if="participant.modelId" class="assigned-model">
-              <span class="model-mark">{{ modelById(participant.modelId)?.name?.charAt(0) }}</span>
+              <ModelIcon :model="modelById(participant.modelId)" :model-id="participant.modelId" :size="34" />
               <span><strong>{{ modelById(participant.modelId)?.name }}</strong><small>Model / 模型：{{ participant.modelId }}</small></span>
               <button type="button" aria-label="Remove model / 移除模型" :disabled="disabled" @click="removeModel(index)">×</button>
             </div>
-            <span v-else class="drop-hint">Drop a model here<br />拖拽模型到这里</span>
+            <span v-else class="drop-hint">Drop a model here<br />拖入模型</span>
           </div>
 
           <button type="button" class="remove-row" aria-label="Delete seat / 删除席位" :disabled="disabled || participants.length === 1 || participant.personaType === 'moderator'" @click="removeParticipant(index)">×</button>
@@ -188,9 +213,30 @@ function removeModel(index) {
       </div>
 
       <aside class="model-library">
-        <div class="library-heading"><strong>Model Library<br />模型库</strong><small>Drag models into a seat.<br />将模型拖入席位。</small></div>
-        <div v-for="model in models" :key="model.id" class="draggable-model" :class="{ 'is-assigned': assignedModelIds.has(model.id) }" :draggable="!disabled" @dragstart="startDragging(model.id)" @dragend="stopDragging">
-          <span class="drag-handle">⋮⋮</span><span class="model-mark">{{ model.name.charAt(0) }}</span><span><strong>{{ model.name }}</strong><small>{{ model.description }}</small></span>
+        <div class="library-heading">
+          <strong>Model Library<br />模型库</strong>
+          <small>Drag models into a seat.<br />将模型拖入席位。</small>
+          <label class="model-search">
+            <span class="search-icon">⌕</span>
+            <input
+              v-model="modelSearch"
+              type="search"
+              placeholder="Search Models... / 搜索模型……"
+              autocomplete="off"
+            />
+            <button
+              v-if="modelSearch"
+              type="button"
+              aria-label="Clear model search / 清空模型搜索"
+              @click="clearModelSearch"
+            >
+              ×
+            </button>
+          </label>
+        </div>
+        <p v-if="!filteredModels.length" class="no-models">No models found<br />没有找到模型</p>
+        <div v-for="model in filteredModels" :key="model.id" class="draggable-model" :class="{ 'is-assigned': assignedModelIds.has(model.id) }" :draggable="!disabled" @click="assignModelToFirstAvailableSeat(model.id)" @dragstart="startDragging(model.id)" @dragend="stopDragging">
+          <span class="drag-handle">⋮⋮</span><ModelIcon :model="model" :size="32" /><span><strong>{{ model.name }} <em v-if="model.is_custom">Custom</em></strong><small>{{ model.description }}</small></span>
         </div>
       </aside>
     </div>
@@ -199,20 +245,20 @@ function removeModel(index) {
 
 <style scoped>
 * { box-sizing: border-box; }
-.participant-field { max-width: 100%; margin-top: 28px; overflow-x: hidden; }
+.participant-field { --app-header-height: 58px; --library-top-spacing: 16px; max-width: 100%; margin-top: 28px; }
 .section-heading { display: flex; justify-content: space-between; gap: 20px; align-items: flex-end; margin-bottom: 14px; }
 h2 { margin: 0 0 4px; color: #172033; font-size: 18px; line-height: 1.35; }
 h2 span { color: #667085; font-size: .88em; }
 .section-heading p { margin: 0; color: #667085; line-height: 1.6; }
 .secondary-button { padding: 9px 14px; border: 1px solid #c6d0df; border-radius: 9px; background: #fff; color: #1d4ed8; font: inherit; font-weight: 700; cursor: pointer; line-height: 1.25; }
-.participant-editor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 280px); gap: 16px; align-items: start; max-width: 100%; overflow-x: hidden; }
+.participant-editor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 280px); gap: 16px; align-items: start; max-width: 100%; }
 .participant-table, .model-library { min-width: 0; border: 1px solid #dce1e8; border-radius: 12px; overflow: hidden; }
 .participant-header, .participant-row { display: grid; grid-template-columns: 86px minmax(260px, 1fr) minmax(220px, 320px); gap: 12px; align-items: center; min-width: 0; }
 .participant-header { padding: 10px 38px 10px 12px; background: #f7f8fa; color: #667085; font-size: 12px; font-weight: 750; line-height: 1.35; }
 .participant-row { position: relative; min-height: 150px; padding: 12px 38px 12px 12px; border-top: 1px solid #e8ebef; }
 .order-cell, .assigned-model, .draggable-model { display: flex; gap: 10px; align-items: center; }
 .order-cell { color: #475467; font-size: 12px; line-height: 1.35; }
-.order-number, .model-mark { display: grid; flex: 0 0 auto; place-items: center; width: 34px; height: 34px; border-radius: 9px; background: #eaf0ff; color: #1d4ed8; font-weight: 800; }
+.order-number { display: grid; flex: 0 0 auto; place-items: center; width: 34px; height: 34px; border-radius: 9px; background: #eaf0ff; color: #1d4ed8; font-weight: 800; }
 .persona-card { min-width: 0; display: grid; gap: 10px; padding: 12px; border: 1px solid #dce3ee; border-radius: 11px; background: #fbfcfe; }
 .persona-card h3 { margin: 0; color: #172033; font-size: 16px; }
 .moderator-row { background: #f8f5ff; }.moderator-row .persona-card { border-color: #b9a7e8; background: #fcfaff; }
@@ -232,9 +278,10 @@ h2 span { color: #667085; font-size: .88em; }
 .drop-hint { width: 100%; color: #8a94a3; font-size: 13px; text-align: center; line-height: 1.5; }.assigned-model { width: 100%; }
 .assigned-model > span:nth-child(2), .draggable-model > span:last-child { min-width: 0; display: grid; gap: 3px; }.assigned-model small, .draggable-model small { color: #667085; font-size: 12px; line-height: 1.4; white-space: pre-line; }
 .assigned-model button, .remove-row { border: 0; background: transparent; color: #8f99a8; font-size: 22px; cursor: pointer; }.assigned-model button { margin-left: auto; }.remove-row { position: absolute; right: 11px; }
-.model-library { position: sticky; top: 88px; max-height: calc(100vh - 110px); padding: 14px; overflow-y: auto; overflow-x: hidden; background: #f8f9fb; }.library-heading { position: sticky; top: 0; z-index: 1; display: grid; gap: 4px; margin: -14px -14px 12px; padding: 14px 14px 10px; border-bottom: 1px solid #e5e9f0; background: #f8f9fb; color: #172033; line-height: 1.4; }.library-heading small { color: #667085; }
-.draggable-model { min-width: 0; margin-top: 10px; padding: 10px 9px; border: 1px solid #d8dee8; border-radius: 9px; background: #fff; cursor: grab; user-select: none; }.draggable-model.is-assigned { border-color: #a9bfea; background: #f1f5ff; }.drag-handle { color: #a2aab7; letter-spacing: -3px; }
+.model-library { position: sticky; top: calc(var(--app-header-height) + var(--library-top-spacing)); align-self: flex-start; max-height: calc(100vh - var(--app-header-height) - var(--library-top-spacing) - 18px); padding: 10px; overflow-y: auto; overflow-x: hidden; background: #f8f9fb; overscroll-behavior: contain; }.library-heading { position: sticky; top: -10px; z-index: 2; display: grid; gap: 8px; margin: -10px -10px 8px; padding: 10px 10px 9px; border-bottom: 1px solid #e5e9f0; background: #f8f9fb; color: #172033; line-height: 1.35; }.library-heading small { color: #667085; font-size: 11px; line-height: 1.35; }
+.model-search { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; color: #667085; }.model-search input { width: 100%; min-width: 0; padding: 8px 28px 8px 28px; border: 1px solid #c7d0de; border-radius: 9px; background: #fff; color: #172033; font: inherit; font-size: 13px; }.model-search input:focus { border-color: #2563eb; outline: 3px solid rgb(37 99 235 / 12%); }.search-icon { position: absolute; left: 10px; color: #8a94a3; font-weight: 800; pointer-events: none; }.model-search button { position: absolute; right: 7px; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 999px; background: #eef2f6; color: #667085; cursor: pointer; font-weight: 800; }
+.draggable-model { min-width: 0; margin-top: 7px; padding: 8px 8px; border: 1px solid #d8dee8; border-radius: 9px; background: #fff; cursor: grab; user-select: none; line-height: 1.25; }.draggable-model.is-assigned { border-color: #a9bfea; background: #f1f5ff; }.draggable-model em { display: inline-block; margin-left: 4px; padding: 2px 5px; border-radius: 999px; background: #eef2ff; color: #4338ca; font-size: 10px; font-style: normal; }.drag-handle { color: #a2aab7; letter-spacing: -3px; }.no-models { margin: 10px 0 0; padding: 14px 10px; border: 1px dashed #cbd5e1; border-radius: 9px; background: #fff; color: #667085; text-align: center; line-height: 1.45; }
 button:disabled { cursor: not-allowed; opacity: .5; }.notice { color: #667085; }
-@media (max-width: 950px) { .participant-editor { grid-template-columns: minmax(0, 1fr); }.model-library { position: static; grid-row: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; max-height: 360px; }.library-heading { position: static; grid-column: 1 / -1; margin: 0 0 2px; padding: 0 0 8px; }.draggable-model { margin-top: 0; }.participant-header { display: none; }.participant-row { grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 14px 40px 14px 14px; } }
+@media (max-width: 950px) { .participant-editor { grid-template-columns: minmax(0, 1fr); }.model-library { position: static; grid-row: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; max-height: 360px; }.library-heading { position: sticky; grid-column: 1 / -1; margin: -10px -10px 0; }.draggable-model { margin-top: 0; }.no-models { grid-column: 1 / -1; }.participant-header { display: none; }.participant-row { grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 14px 40px 14px 14px; } }
 @media (max-width: 650px) { .section-heading { align-items: flex-start; flex-direction: column; } }
 </style>

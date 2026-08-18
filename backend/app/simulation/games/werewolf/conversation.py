@@ -68,6 +68,11 @@ class WerewolfConversationService:
         })
         if message_type != "SYSTEM":
             self.engine.memory_store.sync_public_events(self.engine)
+            entry = f"{speaker}: {content}"
+            for seat in getattr(self.engine, "seats", []):
+                memory = self.engine.memory_store.get_or_create(seat.seat_number)
+                if entry not in memory.public_messages:
+                    memory.public_messages.append(entry)
         return message
 
     def system(self, content: str) -> WerewolfConversationMessage:

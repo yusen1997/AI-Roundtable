@@ -71,7 +71,10 @@ class ChatRoomOrchestrator:
     ) -> AsyncIterator[dict]:
         logger.warning("[CHATROOM] orchestrator started")
         logger.warning("[CHATROOM] message_length=%s", len(user_message))
-        mention_result = parse_mentions(user_message)
+        mention_result = parse_mentions(
+            user_message,
+            extra_mentions=self._participant_mentions(),
+        )
         mentions = mention_result["mentions"]
         clean_text = mention_result["clean_text"] or user_message.strip()
         logger.warning("[CHATROOM] mentions parsed: %s", mentions)
@@ -224,3 +227,12 @@ class ChatRoomOrchestrator:
                     "error_type": error_info.error_type,
                     "error_detail": error_info.detail,
                 }
+
+    def _participant_mentions(self) -> dict[str, str]:
+        aliases: dict[str, str] = {}
+        for participant in self.participants:
+            model_id = participant.model.lower()
+            aliases[model_id] = model_id
+            aliases[model_id.replace(":", "")] = model_id
+            aliases[model_id.replace(":", "-")] = model_id
+        return aliases

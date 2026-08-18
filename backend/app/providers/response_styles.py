@@ -1,11 +1,11 @@
 from typing import Literal, TypedDict
 
 
-ResponseStyle = Literal["short", "normal", "detailed"]
+ResponseStyle = Literal["short", "normal", "detailed", "unlimited"]
 
 
 class StyleSettings(TypedDict):
-    max_tokens: int
+    max_tokens: int | None
     instruction: str
 
 
@@ -24,6 +24,16 @@ STYLE_CONFIG: dict[ResponseStyle, StyleSettings] = {
     "detailed": {
         "max_tokens": 3000,
         "instruction": "详细分析问题，提供完整推理、背景信息和案例。",
+    },
+    "unlimited": {
+        "max_tokens": None,
+        "instruction": (
+            "Respond as fully as necessary to express your reasoning and conclusions. "
+            "There is no application-imposed response-length target; remain relevant "
+            "and avoid unnecessary repetition.\n"
+            "根据问题需要充分表达观点、推理和结论。系统不设置人为回复长度目标，"
+            "但仍应保持相关性并避免无意义重复。"
+        ),
     },
 }
 

@@ -1,4 +1,6 @@
 <script setup>
+import ModelIcon from "./ModelIcon.vue";
+
 const props = defineProps({
   session: { type: Object, required: true },
   messages: { type: Array, required: true },
@@ -19,14 +21,27 @@ function participantName(participant) {
   return participant.model || participant.name || "AI";
 }
 
+function modelById(modelId) {
+  const normalized = String(modelId || "").toLowerCase();
+  return props.models.find((model) => (
+    model.id === normalized || model.name?.toLowerCase() === normalized
+  ));
+}
+
+function modelBySpeaker(speaker) {
+  const normalized = String(speaker || "").toLowerCase();
+  return props.models.find((model) => (
+    model.id === normalized || model.name?.toLowerCase() === normalized
+  ));
+}
+
 function requestedTemperature(participant) {
   return Number(participant.temperature ?? 0.7).toFixed(1);
 }
 
 function actualTemperature(participant) {
   const modelId = participant.model || participant.name || "";
-  const capability = props.models.find((model) => model.id === modelId)
-    ?.capabilities?.temperature;
+  const capability = modelById(modelId)?.capabilities?.temperature;
   const actual = capability?.mode === "fixed"
     ? capability.value
     : participant.temperature ?? capability?.default ?? 0.7;
@@ -55,7 +70,8 @@ function timestampLabel(timestamp) {
       <strong>Participants / 参与者</strong>
       <div class="participant-list">
         <span v-for="(participant, index) in session.participants" :key="`${participantName(participant)}-${index}`">
-          {{ participantName(participant) }}
+          <ModelIcon :model="modelById(participantName(participant))" :model-id="participantName(participant)" :size="24" />
+          {{ modelById(participantName(participant))?.name || participantName(participant) }}
           <small>
             Requested T {{ requestedTemperature(participant) }} / 请求温度
             · Actual T {{ actualTemperature(participant) }} / 实际温度
@@ -67,7 +83,15 @@ function timestampLabel(timestamp) {
     <div class="message-list" :class="{ 'group-chat-list': groupChat }">
       <article v-for="(message, index) in messages" :key="`${message.timestamp}-${index}`" class="history-message" :class="{ 'user-bubble': groupChat && message.role === 'user', 'ai-bubble': groupChat && message.role !== 'user' }">
         <div class="message-meta">
-          <strong>{{ message.message_type === 'summary' ? `${message.speaker} · Moderator Summary / 主持人总结` : message.speaker === 'user' ? 'You / 你' : message.speaker }}</strong>
+          <strong class="speaker-label">
+            <ModelIcon
+              v-if="message.speaker !== 'user'"
+              :model="modelBySpeaker(message.speaker)"
+              :name="message.speaker"
+              :size="24"
+            />
+            {{ message.message_type === 'summary' ? `${message.speaker} · Moderator Summary / 主持人总结` : message.speaker === 'user' ? 'You / 你' : message.speaker }}
+          </strong>
           <span v-if="message.message_type === 'summary'">Summary / 总结</span>
           <span v-else-if="groupChat">{{ timestampLabel(message.timestamp) }}</span>
           <span v-else-if="session.mode === 'structured' && message.round_number !== null && message.round_number !== undefined">
@@ -97,6 +121,7 @@ h3 { margin: 7px 0 0; color: #172033; font-size: 20px; line-height: 1.4; }
 .message-list { display: grid; gap: 11px; }
 .history-message { padding: 15px; border: 1px solid #dde3ec; border-radius: 10px; background: #fff; }
 .message-meta { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 9px; color: #172033; }
+.speaker-label { display: inline-flex; gap: 8px; align-items: center; }
 .message-meta span { color: #667085; font-size: 12px; }
 .history-message p { margin: 0; color: #344054; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 .history-message .truncated-notice { margin-top: 8px; color: #b45309; font-size: 13px; font-weight: 700; }

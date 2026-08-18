@@ -93,7 +93,7 @@ async function generateNightAction() {
 }
 
 async function sendGodMessage(content) {
-  await apiRequest(`/api/werewolf/${simulationId.value}/conversation/message`, {
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/god-message`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -102,7 +102,15 @@ async function sendGodMessage(content) {
       content,
     }),
   });
-  await Promise.all([loadConversation(), loadEvents()]);
+  await restoreGame();
+}
+
+async function generatePublicSpeech(seatNumber) {
+  liveStatus.value = `Seat ${seatNumber} thinking... / ${seatNumber}号正在思考...`;
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/public-speech/${seatNumber}`, {
+    method: "POST",
+  });
+  await restoreGame();
 }
 
 async function openPrivateChat({ seatNumber }) {
@@ -128,12 +136,20 @@ async function openPrivateChat({ seatNumber }) {
 async function openWolfChat() {
   privateChatLoading.value = true;
   try {
-    await loadGodView();
-    const existing = findPrivateChat((chat) => chat.chat_type === "wolf");
-    const chat = existing || await apiRequest(`/api/werewolf/${simulationId.value}/private-chat`, {
+    const chat = await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/wolf-chat`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ participants: [], chat_type: "wolf" }),
+    });
+    privateChat.value = await apiRequest(`/api/werewolf/${simulationId.value}/private-chat/${chat.id}?god=true`);
+  } finally {
+    privateChatLoading.value = false;
+  }
+}
+
+async function openRoleChat(roleId) {
+  privateChatLoading.value = true;
+  try {
+    const chat = await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/role-chat/${roleId}`, {
+      method: "POST",
     });
     privateChat.value = await apiRequest(`/api/werewolf/${simulationId.value}/private-chat/${chat.id}?god=true`);
   } finally {
@@ -142,7 +158,7 @@ async function openWolfChat() {
 }
 
 async function sendPrivateMessage({ chatId, content }) {
-  await apiRequest(`/api/werewolf/${simulationId.value}/private-chat/${chatId}/message`, {
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/private-chat/${chatId}/god-message`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -152,6 +168,107 @@ async function sendPrivateMessage({ chatId, content }) {
     }),
   });
   privateChat.value = await apiRequest(`/api/werewolf/${simulationId.value}/private-chat/${chatId}?god=true`);
+  await loadEvents();
+}
+
+async function generatePrivateAiReply({ chatId, seat }) {
+  liveStatus.value = `Seat ${seat || ""} thinking... / 正在思考...`;
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/private-chat/${chatId}/ai-reply`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ seat }),
+  });
+  privateChat.value = await apiRequest(`/api/werewolf/${simulationId.value}/private-chat/${chatId}?god=true`);
+  await restoreGame();
+}
+
+async function setSoftPhase({ phase, customStage }) {
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/soft-phase`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ phase, custom_stage: customStage || "" }),
+  });
+  await restoreGame();
+}
+
+async function queueNext() {
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/queue/next`, { method: "POST" });
+  await restoreGame();
+}
+
+async function queueSkip() {
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/queue/skip`, { method: "POST" });
+  await restoreGame();
+}
+
+async function queueStop() {
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/queue/stop`, { method: "POST" });
+  await restoreGame();
+}
+
+async function startV5Vote() {
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/vote/start`, { method: "POST" });
+  await restoreGame();
+}
+
+async function collectV5Votes() {
+  liveStatus.value = "Collecting AI votes... / 正在收集AI投票...";
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/vote/ai`, { method: "POST" });
+  await restoreGame();
+}
+
+async function markDead({ seat }) {
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/mark-dead`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ seat, reason: "god_recorded" }),
+  });
+  await restoreGame();
+}
+
+async function markAlive({ seat }) {
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/mark-alive`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ seat, reason: "god_recorded" }),
+  });
+  await restoreGame();
+}
+
+async function recordWolfKill({ actorSeat, target }) {
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/record/wolf-kill`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ actor_seat: actorSeat, target }),
+  });
+  await restoreGame();
+}
+
+async function recordSeerCheck({ actorSeat, target }) {
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/record/seer-check`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ actor_seat: actorSeat, target }),
+  });
+  await restoreGame();
+}
+
+async function recordWitchAction({ actorSeat, actionType, target }) {
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/record/witch-action`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ actor_seat: actorSeat, action_type: actionType, target }),
+  });
+  await restoreGame();
+}
+
+async function confirmGameEnd({ winningTeam }) {
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/game-end/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ winning_team: winningTeam }),
+  });
+  await restoreGame();
 }
 
 function findPrivateChat(predicate) {
@@ -240,10 +357,25 @@ function handleSseFrame(frame) {
           @refresh-conversation="loadConversation"
           @live="startLiveStream"
           @send-god-message="sendGodMessage"
+          @generate-public-speech="generatePublicSpeech"
           @open-private-chat="openPrivateChat"
           @open-wolf-chat="openWolfChat"
+          @open-role-chat="openRoleChat"
           @send-private-message="sendPrivateMessage"
+          @private-ai-reply="generatePrivateAiReply"
           @close-private-chat="privateChat = null"
+          @queue-next="queueNext"
+          @queue-skip="queueSkip"
+          @queue-stop="queueStop"
+          @set-soft-phase="setSoftPhase"
+          @start-v5-vote="startV5Vote"
+          @collect-v5-votes="collectV5Votes"
+          @mark-dead="markDead"
+          @mark-alive="markAlive"
+          @record-wolf-kill="recordWolfKill"
+          @record-seer-check="recordSeerCheck"
+          @record-witch-action="recordWitchAction"
+          @confirm-game-end="confirmGameEnd"
         />
       </template>
     </section>

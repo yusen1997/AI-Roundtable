@@ -1,10 +1,14 @@
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import DiscussionResult from "../components/DiscussionResult.vue";
 import DiscussionSettings from "../components/DiscussionSettings.vue";
 import ParticipantEditor from "../components/ParticipantEditor.vue";
 import { apiFetch } from "../utils/api.js";
+import {
+  buildMissingModelMessage,
+  createDefaultDiscussionParticipants,
+} from "../utils/discussionParticipants.js";
 
 const props = defineProps({
   models: { type: Array, default: () => [] },
@@ -17,7 +21,7 @@ const topic = ref("");
 const rounds = ref(2);
 const discussionStyle = ref(route.query.style || "meeting");
 const responseStyle = ref("normal");
-const participants = ref([]);
+const participants = ref(createDefaultDiscussionParticipants());
 const turns = ref([]);
 const isRunning = ref(false);
 const errorMessage = ref("");
@@ -41,27 +45,8 @@ const moderatorName = computed(() => {
   return moderator ? modelById(moderator.modelId)?.name || moderator.modelId : "";
 });
 
-watch(
-  () => props.models,
-  (models) => {
-    if (participants.value.length === 0 && models.length) {
-      participants.value = models.map(participantFromModel);
-    }
-  },
-  { immediate: true },
-);
-
 function modelById(modelId) {
   return props.models.find((model) => model.id === modelId);
-}
-
-function participantFromModel(model) {
-  return {
-    modelId: model.id,
-    temperature: model.capabilities?.temperature?.default ?? 0.7,
-    personaType: "analyst",
-    customInstruction: "",
-  };
 }
 
 function participantPayload(participant) {
@@ -184,6 +169,11 @@ async function startDiscussion() {
     errorMessage.value = "Rounds must be an integer between 1 and 10.\n讨论轮数必须是1到10之间的整数。";
     return;
   }
+  const missingModelMessage = buildMissingModelMessage(participants.value);
+  if (missingModelMessage) {
+    errorMessage.value = missingModelMessage;
+    return;
+  }
   if (selectedParticipants.value.length === 0) {
     errorMessage.value = "Please add at least one AI participant.\n请至少添加一个AI参与者。";
     return;
@@ -199,7 +189,7 @@ async function startDiscussion() {
         rounds: roundCount,
         discussion_style: discussionStyle.value,
         response_style: responseStyle.value,
-        participants: selectedParticipants.value.map(participantPayload),
+        participants: participants.value.map(participantPayload),
       }),
     });
     if (!response.ok) throw new Error(await getErrorMessage(response));
@@ -268,8 +258,8 @@ async function startDiscussion() {
 
 <style scoped>
 * { box-sizing: border-box; }
-.page { min-height: 100vh; max-width: 100vw; overflow-x: hidden; padding: 36px 18px; background: #f3f5f8; color: #172033; font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif; }
-.panel { width: min(1200px, 100%); max-width: 100%; min-width: 0; margin: 0 auto 24px; padding: 30px; overflow-x: hidden; background: #fff; border: 1px solid #dce1e8; border-radius: 16px; text-align: left; box-shadow: 0 8px 30px rgb(20 34 55 / 5%); }
+.page { min-height: 100vh; max-width: 100vw; padding: 36px 18px; background: #f3f5f8; color: #172033; font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif; }
+.panel { width: min(1200px, 100%); max-width: 100%; min-width: 0; margin: 0 auto 24px; padding: 30px; background: #fff; border: 1px solid #dce1e8; border-radius: 16px; text-align: left; box-shadow: 0 8px 30px rgb(20 34 55 / 5%); }
 .breadcrumb { margin-bottom: 14px; color: #667085; font-size: 13px; line-height: 1.45; }
 .page-header { display: grid; gap: 22px; margin-bottom: 28px; }
 .page-header h1 { margin: 0 0 9px; color: #101828; font-size: 34px; line-height: 1.08; }

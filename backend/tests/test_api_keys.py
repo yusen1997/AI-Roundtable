@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from app.database.api_keys import get_user_provider_key
 from app.database.users import get_user_by_username
 from app.models.chat import ParticipantConfig
+from app.providers.credentials import resolve_provider_credentials
 from app.providers.factory import create_provider
 from app.security.encryption import decrypt_key
 from main import app
@@ -113,3 +114,62 @@ class APIKeyTests(unittest.TestCase):
         record = get_user_provider_key(self.user.id, "openai")
         self.assertIsNotNone(record)
         self.assertEqual(decrypt_key(record.encrypted_key), "sk-openai-user-key")
+
+    def test_minimax_identifier_saves_and_resolves_user_key(self):
+        raw_key = "sk-cp-minimax-user-key-1234"
+        response = self.client.post(
+            "/api/api-keys",
+            headers=self.headers,
+            json={"provider": "MiniMax", "api_key": raw_key},
+        )
+        self.assertEqual(response.status_code, 200)
+
+        record = get_user_provider_key(self.user.id, "minimax")
+        self.assertIsNotNone(record)
+        self.assertNotEqual(record.encrypted_key, raw_key)
+        self.assertEqual(decrypt_key(record.encrypted_key), raw_key)
+
+        with patch.dict(os.environ, {
+            "MINIMAX_API_KEY": "sk-cp-server-fallback-key-9999",
+            "MINIMAX_MODEL": "MiniMax-M2.7-test",
+        }):
+            resolution = resolve_provider_credentials("minimax", user_id=self.user.id)
+
+        self.assertEqual(resolution.key_source, "user_database")
+        self.assertEqual(resolution.api_key, raw_key)
+        self.assertEqual(resolution.key_suffix, "1234")
+        self.assertEqual(resolution.provider_type, "minimax")
+        self.assertEqual(resolution.base_url, "https://api.minimaxi.com/v1")
+        self.assertEqual(resolution.model, "MiniMax-M2.7-test")
+
+    def test_minimax_user_key_wins_over_env_and_factory_uses_raw_decrypted_key(self):
+        raw_key = "sk-cp-minimax-user-priority-5678"
+        self.client.post(
+            "/api/api-keys",
+            headers=self.headers,
+            json={"provider": "minimax", "api_key": raw_key},
+        )
+
+        with patch.dict(os.environ, {
+            "MINIMAX_API_KEY": "sk-cp-server-fallback-key-0000",
+            "MINIMAX_MODEL": "MiniMax-M2.7-test",
+        }), patch("app.providers.factory.OpenAICompatibleProvider") as provider_class:
+            create_provider(ParticipantConfig(model="minimax"), user_id=self.user.id)
+
+        kwargs = provider_class.call_args.kwargs
+        self.assertEqual(kwargs["api_key"], raw_key)
+        self.assertNotIn("fernet:", kwargs["api_key"])
+        self.assertNotIn("****", kwargs["api_key"])
+        self.assertEqual(kwargs["base_url"], "https://api.minimaxi.com/v1")
+        self.assertEqual(kwargs["model"], "MiniMax-M2.7-test")
+
+    def test_minimax_falls_back_to_env_when_user_key_missing(self):
+        with patch.dict(os.environ, {
+            "MINIMAX_API_KEY": "sk-cp-minimax-env-fallback-2468",
+            "MINIMAX_MODEL": "MiniMax-M2.7-test",
+        }):
+            resolution = resolve_provider_credentials("minimax", user_id=999999)
+
+        self.assertEqual(resolution.key_source, "server_fallback")
+        self.assertEqual(resolution.api_key, "sk-cp-minimax-env-fallback-2468")
+        self.assertEqual(resolution.key_suffix, "2468")

@@ -9,7 +9,7 @@ class MentionResult(TypedDict):
     clean_text: str
 
 
-def _known_mentions() -> dict[str, str]:
+def _known_mentions(extra_mentions: dict[str, str] | None = None) -> dict[str, str]:
     known = {"all": "all"}
     for provider in AVAILABLE_PROVIDERS:
         if not provider.get("enabled", False):
@@ -17,13 +17,15 @@ def _known_mentions() -> dict[str, str]:
         model_id = provider["id"].lower()
         known[model_id] = model_id
         known[provider["name"].lower()] = model_id
+    for alias, model_id in (extra_mentions or {}).items():
+        known[alias.lower()] = model_id
     return known
 
 
-def parse_mentions(text: str) -> MentionResult:
+def parse_mentions(text: str, extra_mentions: dict[str, str] | None = None) -> MentionResult:
     """Extract supported @mentions and remove only recognized tokens."""
 
-    known = _known_mentions()
+    known = _known_mentions(extra_mentions)
     mentions: list[str] = []
 
     def replace(match: re.Match[str]) -> str:

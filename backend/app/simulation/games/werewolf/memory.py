@@ -9,6 +9,13 @@ class WerewolfMemory(BaseModel):
     seat_number: int = Field(ge=1)
     role: str = "unknown"
     teammates: list[int] = Field(default_factory=list)
+    public_messages: list[str] = Field(default_factory=list)
+    private_messages: list[str] = Field(default_factory=list)
+    wolf_messages: list[str] = Field(default_factory=list)
+    known_facts: list[str] = Field(default_factory=list)
+    own_actions: list[dict] = Field(default_factory=list)
+    publicly_announced_deaths: list[int] = Field(default_factory=list)
+    public_vote_results: list[dict] = Field(default_factory=list)
     public_events: list[dict] = Field(default_factory=list)
     private_history: list[str] = Field(default_factory=list)
     wolf_chat: list[str] = Field(default_factory=list)
@@ -22,9 +29,11 @@ class WerewolfMemory(BaseModel):
 
     def remember_private(self, message: str) -> None:
         self.private_history.append(message)
+        self.private_messages.append(message)
 
     def remember_action(self, action_type: str, target: int | None) -> None:
         self.actions.append({"action": action_type, "target": target})
+        self.own_actions.append({"action": action_type, "target": target})
 
 
 class WerewolfMemoryStore:

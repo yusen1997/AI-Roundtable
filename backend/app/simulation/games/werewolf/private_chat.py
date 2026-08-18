@@ -112,6 +112,14 @@ class WerewolfPrivateChatService:
                 memory = self.engine.memory_store.get_or_create(wolf_seat)
                 if entry not in memory.wolf_chat:
                     memory.wolf_chat.append(entry)
+                if entry not in memory.wolf_messages:
+                    memory.wolf_messages.append(entry)
+        elif hasattr(self.engine, "memory_store"):
+            entry = f"{speaker}: {content}"
+            for participant in chat.participants:
+                memory = self.engine.memory_store.get_or_create(participant)
+                if entry not in memory.private_messages:
+                    memory.private_messages.append(entry)
         return message
 
     def list_visible_chats(

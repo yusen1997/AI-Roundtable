@@ -1,4 +1,6 @@
 <script setup>
+import ModelIcon from "./ModelIcon.vue";
+
 defineProps({
   models: { type: Array, default: () => [] },
   loadingModels: { type: Boolean, default: false },
@@ -53,7 +55,10 @@ defineEmits(["select-structured", "select-open", "select-simulation"]);
         <p v-if="loadingModels">Loading models... / 正在加载模型……</p>
         <div v-else class="model-manager-list">
           <article v-for="model in models" :key="model.id">
-            <strong>{{ model.name }}</strong>
+            <div class="model-title">
+              <ModelIcon :model="model" :size="24" />
+              <strong>{{ model.name }}</strong>
+            </div>
             <span>{{ model.provider }}</span>
             <small :class="{ enabled: model.enabled }">{{ model.enabled ? 'Enabled / 已启用' : 'Disabled / 已禁用' }}</small>
           </article>
@@ -86,7 +91,7 @@ button span { color: #667085; font-size: 12px; font-weight: 600; }
 button:hover:not(:disabled) { transform: translateY(-2px); border-color: #7196e9; box-shadow: 0 8px 20px rgb(37 99 235 / 12%); }
 .single-action { width: 100%; background: #1f5bd8; border-color: #1f5bd8; color: #fff; }
 .single-action span { color: #dce8ff; }
-.model-manager { display: grid; gap: 14px; margin-top: 20px; padding: 22px; border: 1px solid #dce3ed; border-radius: 16px; background: rgb(255 255 255 / 88%); }.model-manager h2 { margin: 6px 0 0; font-size: 20px; }.model-manager-list { display: flex; flex-wrap: wrap; gap: 10px; }.model-manager-list article { min-width: 210px; display: grid; gap: 4px; padding: 12px; border: 1px solid #d8e0ec; border-radius: 10px; background: #fff; }.model-manager-list span { color: #667085; font-size: 12px; }.model-manager-list small { color: #b42318; }.model-manager-list small.enabled { color: #15803d; }
+.model-manager { display: grid; gap: 14px; margin-top: 20px; padding: 22px; border: 1px solid #dce3ed; border-radius: 16px; background: rgb(255 255 255 / 88%); }.model-manager h2 { margin: 6px 0 0; font-size: 20px; }.model-manager-list { display: flex; flex-wrap: wrap; gap: 10px; }.model-manager-list article { min-width: 210px; display: grid; gap: 4px; padding: 12px; border: 1px solid #d8e0ec; border-radius: 10px; background: #fff; }.model-title { display: flex; gap: 8px; align-items: center; }.model-manager-list span { color: #667085; font-size: 12px; }.model-manager-list small { color: #b42318; }.model-manager-list small.enabled { color: #15803d; }
 button:disabled { cursor: not-allowed; opacity: .52; background: #e9ecf1; border-color: #dde1e8; color: #7f8997; }
 button:disabled span { color: #939ca9; }
 @media (max-width: 900px) { .mode-grid { grid-template-columns: 1fr; } .mode-card { min-height: 300px; } }

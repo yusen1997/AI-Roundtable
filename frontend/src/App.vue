@@ -109,6 +109,7 @@ onMounted(async () => {
         :loading-models="isLoadingModels"
         @authenticated="handleAuthenticated"
         @logout="logout"
+        @models-updated="loadModels"
       />
     </RouterView>
   </template>

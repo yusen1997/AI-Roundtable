@@ -21,6 +21,7 @@ defineProps({
         <label><input v-model="responseStyle" type="radio" value="short" :disabled="disabled" /><span><strong>Short / 简洁</strong><small>用最精简的文字回答，只保留核心观点。</small></span></label>
         <label><input v-model="responseStyle" type="radio" value="normal" :disabled="disabled" /><span><strong>Normal / 标准</strong><small>正常回复，提供清晰观点和必要解释。</small></span></label>
         <label><input v-model="responseStyle" type="radio" value="detailed" :disabled="disabled" /><span><strong>Detailed / 详细</strong><small>深入分析问题，提供完整推理、背景和案例。</small></span></label>
+        <label><input v-model="responseStyle" type="radio" value="unlimited" :disabled="disabled" /><span><strong>Unlimited / 自由发挥</strong><small>No application-level response length limit. Let the model decide the appropriate response length within provider limits.<br />不设置应用层回复长度限制，由模型在服务商允许范围内自行决定回答长度。</small></span></label>
       </div>
     </div>
 
@@ -57,6 +58,7 @@ input:focus { border-color: #2563eb; outline: 3px solid rgb(37 99 235 / 12%); }
 .style-option:has(input:checked) { border-color: #7ea3f5; background: #f4f7ff; }
 .style-option span { display: grid; gap: 5px; color: #172033; line-height: 1.35; }
 .style-option small { color: #667085; }
-.response-style-field { grid-column: 1 / -1; }.response-style-list { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }.response-style-list label { display: flex; gap: 8px; align-items: flex-start; padding: 12px; border: 1px solid #dce1e8; border-radius: 9px; cursor: pointer; }.response-style-list label:has(input:checked) { border-color: #7ea3f5; background: #f4f7ff; }.response-style-list span { display: grid; gap: 5px; line-height: 1.4; }.response-style-list small { color: #667085; }
+.response-style-field { grid-column: 1 / -1; }.response-style-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }.response-style-list label { display: flex; gap: 8px; align-items: flex-start; padding: 12px; border: 1px solid #dce1e8; border-radius: 9px; cursor: pointer; }.response-style-list label:has(input:checked) { border-color: #7ea3f5; background: #f4f7ff; }.response-style-list span { display: grid; gap: 5px; line-height: 1.4; }.response-style-list small { color: #667085; }
+@media (min-width: 1060px) { .response-style-list { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 650px) { .settings-grid, .style-list, .response-style-list { grid-template-columns: 1fr; } }
 </style>

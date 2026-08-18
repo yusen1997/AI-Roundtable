@@ -1,5 +1,57 @@
 # Changelog
 
+## v0.5.0 - 2026-08-18
+
+Release title: AI Roundtable Custom Models & Conversation UX Update
+
+### Custom Models
+
+- Added user-owned OpenAI-compatible custom AI models in Account / My Models.
+- Added encrypted custom-model API key storage, masked key display, edit/delete, and connection testing.
+- Added `custom:<id>` model resolution through the existing ProviderFactory.
+- Integrated custom models into Structured Discussion, ChatRoom, and Werewolf provider paths.
+- Added ownership isolation so users can only access their own custom models.
+- Added URL validation and SSRF protections for custom model base URLs.
+
+### Discussion
+
+- Updated new discussions to start with three empty participant seats plus one final moderator seat.
+- Kept the moderator persona fixed to the final seat while allowing users to choose the moderator model.
+- Added sticky/searchable model library behavior, A-Z model sorting, local model icons, and clearer participant selection state.
+- Added Unlimited / 自由发挥 response style support.
+
+### ChatRoom
+
+- Improved per-user API key routing into ProviderFactory.
+- Expanded multi-AI mention handling, including custom model mention aliases.
+- Preserved SSE streaming behavior while improving provider scheduling and error resilience.
+
+### Providers
+
+- Added MiniMax metadata, capability handling, API key resolution, normal generation, and streaming support.
+- Hardened ChatGPT compatibility for `max_completion_tokens` and fixed-temperature behavior.
+- Kept Kimi fixed-temperature behavior and model-specific response limits.
+- Updated provider compatibility paths for Gemini, Claude, GLM-5, Qwen, Doubao, DeepSeek, and MiniMax.
+
+### Werewolf / Simulation
+
+- Preserved the generic Simulation framework and Werewolf modules.
+- Continued conversation-first Werewolf room improvements, including public/private chat, wolf chat, AI player flows, and human-ready seat support.
+- Allowed Werewolf AI seats to resolve user custom models through the same ProviderFactory path.
+
+### Security
+
+- Confirmed `.env`, SQLite databases, generated Python caches, node modules, and production build output remain ignored.
+- Added `ALLOW_PRIVATE_CUSTOM_MODEL_URLS=false` placeholder for safe custom model URL validation defaults.
+- Added tests for encrypted custom model credentials and secret redaction.
+
+### Tests
+
+- Python compile check: `python -m compileall -q app tests` passed.
+- Backend unittest suite: `python -m unittest discover -s tests` passed with 203 tests.
+- Frontend tests: `npm test -- --run` passed with 19 tests.
+- Frontend production build: `npm run build` passed.
+
 ## v0.4.0 - 2026-08-17
 
 Release title: Werewolf Simulation & Multi-Model Compatibility Update

@@ -74,6 +74,35 @@ def initialize_database() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_user_api_keys_user_id
             ON user_api_keys(user_id);
+
+            CREATE TABLE IF NOT EXISTS user_custom_models (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                display_name TEXT NOT NULL,
+                provider_type TEXT NOT NULL DEFAULT 'openai_compatible',
+                base_url TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                encrypted_api_key TEXT,
+                icon_type TEXT NOT NULL DEFAULT 'initial',
+                icon_value TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                supports_streaming INTEGER NOT NULL DEFAULT 1,
+                temperature_mode TEXT NOT NULL DEFAULT 'configurable',
+                temperature_value REAL NOT NULL DEFAULT 0.7,
+                token_parameter TEXT NOT NULL DEFAULT 'max_tokens',
+                supports_system_prompt INTEGER NOT NULL DEFAULT 1,
+                is_enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_test_status TEXT,
+                last_test_message TEXT,
+                last_tested_at TEXT,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                UNIQUE (user_id, display_name)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_user_custom_models_user_id
+            ON user_custom_models(user_id);
                 """
             )
             columns = {

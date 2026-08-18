@@ -6,7 +6,7 @@ defineProps({
   user: { type: Object, default: null },
   models: { type: Array, default: () => [] },
 });
-defineEmits(["logout"]);
+defineEmits(["logout", "models-updated"]);
 
 const router = useRouter();
 </script>
@@ -18,5 +18,6 @@ const router = useRouter();
     :models="models"
     @back="router.push('/')"
     @logout="$emit('logout')"
+    @models-updated="$emit('models-updated')"
   />
 </template>
