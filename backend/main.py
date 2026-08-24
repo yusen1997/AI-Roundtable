@@ -8,6 +8,7 @@ from app.api.sessions import router as sessions_router
 from app.api.auth import router as auth_router
 from app.api.api_keys import router as api_keys_router
 from app.api.custom_models import router as custom_models_router
+from app.api.memory import router as memory_router
 from app.api.werewolf import router as werewolf_router
 from app.api.discussions import (
     router as discussions_router,
@@ -40,6 +41,7 @@ app.include_router(sessions_router)
 app.include_router(auth_router)
 app.include_router(api_keys_router)
 app.include_router(custom_models_router)
+app.include_router(memory_router)
 app.include_router(werewolf_router)
 app.include_router(
     discussions_router

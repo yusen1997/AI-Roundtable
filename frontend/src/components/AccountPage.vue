@@ -20,11 +20,23 @@ const savedKeys = ref({});
 const busyProvider = ref("");
 const customModels = ref([]);
 const customBusy = ref("");
+const memories = ref([]);
+const memoryBusy = ref("");
 const showCustomForm = ref(false);
 const editingCustomId = ref(null);
 const errorMessage = ref("");
 const statusMessage = ref("");
 const customForm = reactive(defaultCustomForm());
+const memoryForm = reactive({
+  agent_name: "global",
+  memory_type: "preference",
+  content: "",
+});
+
+const memoryAgentOptions = computed(() => [
+  { id: "global", name: "All Agents / 全部 AI" },
+  ...providers.value.map((provider) => ({ id: provider.name, name: provider.name })),
+]);
 
 watch(
   providers,
@@ -76,6 +88,14 @@ async function loadCustomModels() {
     customModels.value = await apiRequest("/api/custom-models");
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : "Failed to load custom models.";
+  }
+}
+
+async function loadMemories() {
+  try {
+    memories.value = await apiRequest("/api/memory");
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : "Failed to load memories.";
   }
 }
 
@@ -238,8 +258,52 @@ async function deleteCustomModel(model) {
   }
 }
 
+async function saveMemory() {
+  const content = memoryForm.content.trim();
+  if (!content) {
+    errorMessage.value = "Enter memory content before saving.\n保存前请输入记忆内容。";
+    return;
+  }
+  memoryBusy.value = "save";
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    await apiRequest("/api/memory", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        agent_name: memoryForm.agent_name,
+        memory_type: memoryForm.memory_type,
+        content,
+      }),
+    });
+    memoryForm.content = "";
+    statusMessage.value = "Memory saved.\n记忆已保存。";
+    await loadMemories();
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : "Failed to save memory.";
+  } finally {
+    memoryBusy.value = "";
+  }
+}
+
+async function deleteMemory(memory) {
+  memoryBusy.value = `delete-${memory.id}`;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    await apiRequest(`/api/memory/${memory.id}`, { method: "DELETE" });
+    statusMessage.value = "Memory deleted.\n记忆已删除。";
+    await loadMemories();
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : "Failed to delete memory.";
+  } finally {
+    memoryBusy.value = "";
+  }
+}
+
 onMounted(async () => {
-  await Promise.all([loadKeys(), loadCustomModels()]);
+  await Promise.all([loadKeys(), loadCustomModels(), loadMemories()]);
 });
 </script>
 
@@ -303,6 +367,61 @@ onMounted(async () => {
 
         <p v-if="errorMessage" class="message error" role="alert">{{ errorMessage }}</p>
         <p v-if="statusMessage" class="message success">{{ statusMessage }}</p>
+      </section>
+
+      <section class="memory-section">
+        <header>
+          <h2>Memory Management / 记忆管理</h2>
+          <p>Manually add short memories that can be injected into future AI calls.<br />手动添加简短记忆，用于之后的 AI 调用上下文。</p>
+        </header>
+
+        <form class="memory-form" @submit.prevent="saveMemory">
+          <label>
+            Agent / AI
+            <select v-model="memoryForm.agent_name">
+              <option v-for="option in memoryAgentOptions" :key="option.id" :value="option.id">
+                {{ option.name }}
+              </option>
+            </select>
+          </label>
+          <label>
+            Type / 类型
+            <select v-model="memoryForm.memory_type">
+              <option value="preference">Preference / 偏好</option>
+              <option value="project">Project / 项目</option>
+              <option value="instruction">Instruction / 指令</option>
+              <option value="fact">Fact / 事实</option>
+            </select>
+          </label>
+          <label class="memory-content">
+            Memory / 记忆内容
+            <textarea
+              v-model="memoryForm.content"
+              maxlength="1000"
+              placeholder="Example: Prefer concise deployment steps. / 例如：部署步骤尽量简洁。"
+            />
+          </label>
+          <button type="submit" :disabled="memoryBusy === 'save'">Save Memory / 保存记忆</button>
+        </form>
+
+        <div class="memory-list">
+          <article v-for="memory in memories" :key="memory.id" class="memory-card">
+            <div>
+              <strong>{{ memory.agent_name }}</strong>
+              <small>{{ memory.memory_type }}</small>
+            </div>
+            <p>{{ memory.content }}</p>
+            <button
+              type="button"
+              class="delete"
+              :disabled="memoryBusy === `delete-${memory.id}`"
+              @click="deleteMemory(memory)"
+            >
+              Delete / 删除
+            </button>
+          </article>
+          <p v-if="!memories.length" class="empty-custom">No memories yet.<br />还没有记忆。</p>
+        </div>
       </section>
 
       <section class="custom-section">
@@ -389,8 +508,10 @@ dt { color: #667085; }
 dd { margin: 0; font-weight: 700; }
 .keys-section { margin-top: 28px; padding-top: 26px; border-top: 1px solid #e5e9f0; }
 .custom-section { margin-top: 28px; padding-top: 26px; border-top: 1px solid #e5e9f0; }
+.memory-section { margin-top: 28px; padding-top: 26px; border-top: 1px solid #e5e9f0; }
 .keys-section header h2 { margin: 0; font-size: 21px; }
-.keys-section header p, .security-note, .custom-header p { margin: 5px 0 18px; color: #667085; font-size: 13px; line-height: 1.55; }
+.keys-section header p, .security-note, .custom-header p, .memory-section header p { margin: 5px 0 18px; color: #667085; font-size: 13px; line-height: 1.55; }
+.memory-section header h2 { margin: 0; font-size: 21px; }
 .custom-header { display: flex; justify-content: space-between; gap: 14px; align-items: flex-start; }
 .custom-header h2 { margin: 0; font-size: 21px; }
 .provider-row { padding: 16px 0; border-top: 1px solid #edf0f4; }
@@ -413,6 +534,17 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .custom-form label { display: grid; gap: 6px; color: #475467; font-size: 13px; font-weight: 750; }
 .custom-form textarea { min-height: 70px; padding: 10px 11px; border: 1px solid #bbc4d0; border-radius: 8px; font: inherit; resize: vertical; }
 .custom-form select { padding: 10px 11px; border: 1px solid #bbc4d0; border-radius: 8px; background: #fff; font: inherit; }
+.memory-form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; align-items: end; padding: 16px; border: 1px solid #dce3ed; border-radius: 12px; background: #fbfcff; }
+.memory-form label { display: grid; gap: 6px; color: #475467; font-size: 13px; font-weight: 750; }
+.memory-form select, .memory-form textarea { padding: 10px 11px; border: 1px solid #bbc4d0; border-radius: 8px; background: #fff; font: inherit; }
+.memory-form textarea { min-height: 74px; resize: vertical; }
+.memory-form .memory-content { grid-column: 1 / -2; }
+.memory-form button { padding: 10px 13px; border: 1px solid #2563eb; border-radius: 8px; background: #2563eb; color: #fff; cursor: pointer; font-weight: 700; }
+.memory-list { display: grid; gap: 10px; margin-top: 12px; }
+.memory-card { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; align-items: start; padding: 14px; border: 1px solid #dce3ed; border-radius: 12px; background: #fff; }
+.memory-card small { display: block; margin-top: 2px; color: #667085; text-transform: capitalize; }
+.memory-card p { grid-column: 1 / -1; margin: 0; color: #344054; white-space: pre-wrap; }
+.memory-card .delete { padding: 8px 10px; border: 1px solid #f0b4ae; border-radius: 8px; background: #fff; color: #b42318; cursor: pointer; font-weight: 700; }
 .check { display: flex !important; grid-template-columns: auto 1fr; gap: 8px; align-items: center; }
 .check input { flex: 0 0 auto; }
 .advanced-custom { padding: 10px; border: 1px solid #e1e7f0; border-radius: 10px; background: #fff; }
@@ -433,5 +565,5 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .custom-card dl div { display: flex; justify-content: space-between; gap: 10px; padding: 8px; border-radius: 8px; background: #f8fafc; }
 .custom-card dd { max-width: 70%; overflow-wrap: anywhere; text-align: right; }
 .empty-custom { padding: 14px; border: 1px dashed #d0d5dd; border-radius: 10px; color: #667085; text-align: center; }
-@media (max-width: 640px) { .key-controls { flex-wrap: wrap; } .key-controls input { flex-basis: 100%; } }
+@media (max-width: 640px) { .key-controls { flex-wrap: wrap; } .key-controls input { flex-basis: 100%; } .memory-form { grid-template-columns: 1fr; } .memory-form .memory-content { grid-column: auto; } }
 </style>

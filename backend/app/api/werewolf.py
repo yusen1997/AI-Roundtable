@@ -202,6 +202,10 @@ class ConfirmGameEndRequest(BaseModel):
     winning_team: str | None = None
 
 
+class VoteCollectionRequest(BaseModel):
+    voters: list[int] = Field(default_factory=list)
+
+
 def get_optional_current_user(
     token: str | None = Depends(optional_oauth2),
 ) -> User | None:
@@ -882,6 +886,7 @@ async def generate_werewolf_v5_public_speech(
     engine = _get_engine(simulation_id)
     message = await WerewolfConversationV5Controller(engine).generate_public_speech(
         seat_number,
+        allow_dead=True,
     )
     return {
         "simulation_id": simulation_id,
@@ -930,10 +935,23 @@ async def get_or_create_werewolf_v5_wolf_chat(simulation_id: str):
 @router.post("/{simulation_id}/conversation-v5/role-chat/{role_id}")
 async def get_or_create_werewolf_v5_role_chat(simulation_id: str, role_id: str):
     engine = _get_engine(simulation_id)
-    if role_id not in {"seer", "witch", "hunter"}:
+    if role_id not in {"seer", "witch"}:
         raise HTTPException(status_code=400, detail="Unsupported role chat.")
     try:
         chat = WerewolfConversationV5Controller(engine).ensure_role_chat(role_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return chat.model_dump(mode="json")
+
+
+@router.post("/{simulation_id}/conversation-v5/private-chat/seat/{seat_number}")
+async def get_or_create_werewolf_v5_seat_private_chat(
+    simulation_id: str,
+    seat_number: int,
+):
+    engine = _get_engine(simulation_id)
+    try:
+        chat = WerewolfConversationV5Controller(engine).ensure_seat_private_chat(seat_number)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return chat.model_dump(mode="json")
@@ -1037,15 +1055,25 @@ async def record_werewolf_v5_hunter_shot(
 
 
 @router.post("/{simulation_id}/conversation-v5/vote/start")
-async def start_werewolf_v5_vote_collection(simulation_id: str):
+async def start_werewolf_v5_vote_collection(
+    simulation_id: str,
+    request: VoteCollectionRequest | None = None,
+):
     engine = _get_engine(simulation_id)
-    return WerewolfConversationV5Controller(engine).start_vote_collection()
+    return WerewolfConversationV5Controller(engine).start_vote_collection(
+        voters=request.voters if request else None,
+    )
 
 
 @router.post("/{simulation_id}/conversation-v5/vote/ai")
-async def collect_werewolf_v5_ai_votes(simulation_id: str):
+async def collect_werewolf_v5_ai_votes(
+    simulation_id: str,
+    request: VoteCollectionRequest | None = None,
+):
     engine = _get_engine(simulation_id)
-    return await WerewolfConversationV5Controller(engine).collect_ai_votes()
+    return await WerewolfConversationV5Controller(engine).collect_ai_votes(
+        voters=request.voters if request else None,
+    )
 
 
 @router.get("/{simulation_id}/conversation-v5/vote/count")
@@ -1053,6 +1081,19 @@ async def get_werewolf_v5_vote_count(simulation_id: str):
     engine = _get_engine(simulation_id)
     controller = WerewolfConversationV5Controller(engine)
     return {"vote_counts": controller.vote_count(), "v5": controller.snapshot()}
+
+
+@router.get("/{simulation_id}/conversation-v5/context-inspector/{seat_number}")
+async def get_werewolf_v5_context_inspector(
+    simulation_id: str,
+    seat_number: int,
+    include_messages: bool = False,
+):
+    engine = _get_engine(simulation_id)
+    return WerewolfConversationV5Controller(engine).context_inspector(
+        seat_number,
+        include_messages=include_messages,
+    )
 
 
 @router.post("/{simulation_id}/conversation-v5/mark-dead")

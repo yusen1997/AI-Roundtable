@@ -1,3 +1,4 @@
+import asyncio
 import re
 from collections import Counter
 from typing import Any, Literal
@@ -7,17 +8,23 @@ from pydantic import BaseModel, Field
 from app.simulation.games.werewolf.actions import WerewolfAction
 from app.simulation.games.werewolf.agent import WerewolfAgentInput
 from app.simulation.games.werewolf.conversation import (
-    WerewolfConversationMessage,
     WerewolfConversationService,
 )
 from app.simulation.games.werewolf.conversation_first import ConversationFirstWerewolfController
+from app.simulation.games.werewolf.context_visibility import (
+    build_god_context_inspector,
+    build_visible_context,
+)
+from app.simulation.games.werewolf.output_sanitizer import (
+    extract_final_text,
+    strip_internal_reasoning_blocks,
+)
 from app.simulation.games.werewolf.private_chat import (
     WerewolfPrivateChat,
     WerewolfPrivateChatMessage,
     WerewolfPrivateChatService,
 )
 from app.simulation.games.werewolf.runner import HeuristicWerewolfAgent
-from app.simulation.models import InformationContext
 
 
 SoftPhase = Literal[
@@ -61,6 +68,34 @@ SUGGESTIONS: dict[str, str] = {
     "custom": "God can continue hosting freely. Tools only record what has happened.",
 }
 
+WEREWOLF_GENERATION_TIMEOUT_SECONDS = 75
+
+
+def _generation_error_type(error: BaseException) -> str:
+    if isinstance(error, asyncio.TimeoutError):
+        return "GENERATION_TIMEOUT"
+    message = str(error).lower()
+    if "empty" in message and "response" in message:
+        return "EMPTY_RESPONSE"
+    return "PROVIDER_REQUEST_FAILED"
+
+
+def _user_generation_message(error_type: str, seat_number: int) -> str:
+    if error_type == "EMPTY_RESPONSE":
+        return (
+            f"Seat {seat_number} returned an empty response.\n"
+            f"{seat_number}号返回了空回复。"
+        )
+    if error_type == "GENERATION_TIMEOUT":
+        return (
+            f"Seat {seat_number} generation timed out.\n"
+            f"{seat_number}号发言超时。"
+        )
+    return (
+        f"Seat {seat_number} failed to generate a response.\n"
+        f"{seat_number}号发言失败。"
+    )
+
 
 class TemporarySpeakingQueue(BaseModel):
     order: list[int] = Field(default_factory=list)
@@ -88,6 +123,9 @@ class ConversationV5State(BaseModel):
     public_announced_deaths: list[int] = Field(default_factory=list)
     temporary_queue: TemporarySpeakingQueue = Field(default_factory=TemporarySpeakingQueue)
     vote_collection_active: bool = False
+    vote_voters: list[int] = Field(default_factory=list)
+    vote_failures: list[dict] = Field(default_factory=list)
+    detected_instruction: dict | None = None
     possible_winner: str | None = None
     game_end_confirmed: bool = False
 
@@ -105,9 +143,11 @@ class WerewolfConversationV5Controller:
         engine: Any,
         *,
         agent_factory=None,
+        generation_timeout_seconds: float = WEREWOLF_GENERATION_TIMEOUT_SECONDS,
     ) -> None:
         self.engine = engine
         self.agent_factory = agent_factory or self._default_agent_factory
+        self.generation_timeout_seconds = generation_timeout_seconds
         self.conversation = WerewolfConversationService(engine)
         self.private_chats = WerewolfPrivateChatService(engine)
         if not hasattr(engine, "conversation_v5_state"):
@@ -137,7 +177,10 @@ class WerewolfConversationV5Controller:
                 "direction": queue.direction,
             },
             "vote_collection_active": self.state.vote_collection_active,
+            "vote_voters": list(self.state.vote_voters),
+            "vote_failures": list(self.state.vote_failures),
             "vote_counts": vote_counts,
+            "detected_instruction": self.state.detected_instruction,
             "public_announced_deaths": list(self.state.public_announced_deaths),
             "possible_winner": self.state.possible_winner,
             "game_end_confirmed": self.state.game_end_confirmed,
@@ -162,23 +205,53 @@ class WerewolfConversationV5Controller:
         self._sync_public_knowledge_from_god_message(content)
         self._update_soft_phase_from_text(content)
         generated: list[dict] = []
+        instruction = self._parse_god_instruction(content)
+        self.state.detected_instruction = instruction
 
-        mentioned = self._mentioned_seats(content)
-        if self._mentions_all(content):
-            mentioned = list(self.engine.game_state.alive_players)
-        for seat_number in mentioned:
-            generated.append(await self.generate_public_speech(seat_number))
-
-        queue = self._queue_from_text(content)
-        if queue:
+        if instruction["type"] == "vote":
+            self.start_vote_collection(voters=instruction.get("seats") or None)
+            generated_vote = await self.collect_ai_votes(voters=instruction.get("seats") or None)
+            generated.append({"vote_result": generated_vote})
+        elif instruction["type"] in {"parallel_speech", "sequential_speech"}:
+            seats = instruction.get("seats", [])
+            if instruction["type"] == "parallel_speech":
+                results = await asyncio.gather(
+                    *[
+                        self.generate_public_speech(
+                            seat_number,
+                            allow_dead=instruction.get("allow_dead", False),
+                        )
+                        for seat_number in seats
+                    ],
+                    return_exceptions=True,
+                )
+                for seat_number, result in zip(seats, results):
+                    if isinstance(result, Exception):
+                        generated.append(self._generation_failure(
+                            seat_number=seat_number,
+                            phase="public_speech",
+                            error=result,
+                        ))
+                    else:
+                        generated.append(result)
+            else:
+                for seat_number in seats:
+                    result = await self.generate_public_speech(
+                        seat_number,
+                        allow_dead=instruction.get("allow_dead", False),
+                    )
+                    generated.append(result)
+        elif instruction["type"] == "queue":
+            queue = TemporarySpeakingQueue(
+                order=instruction["seats"],
+                active=bool(instruction["seats"]),
+                direction=instruction.get("direction", "clockwise"),
+            )
             self.state.temporary_queue = queue
             self.engine.record_event("TEMPORARY_SPEAKING_QUEUE_CREATED", {
                 "order": queue.order,
                 "direction": queue.direction,
             })
-
-        if self._looks_like_vote_start(content):
-            self.start_vote_collection()
 
         return {
             "message": message.model_dump(mode="json"),
@@ -190,7 +263,7 @@ class WerewolfConversationV5Controller:
         self,
         seat_number: int,
         *,
-        allow_dead: bool = True,
+        allow_dead: bool = False,
     ) -> dict:
         seat = self.engine.get_seat_by_number(seat_number)
         if not seat.alive and not allow_dead:
@@ -203,30 +276,85 @@ class WerewolfConversationV5Controller:
             return {"waiting_for_human": True, "seat_number": seat_number}
 
         self._thinking(seat_number, "public_speech")
-        content = await self._generate_natural_speech(
-            seat,
-            speech_type="public",
-            current_phase=self.state.soft_phase,
-        )
+        try:
+            content = await self._generate_natural_speech(
+                seat,
+                speech_type="public",
+                current_phase=self.state.soft_phase,
+            )
+        except Exception as exc:
+            return self._generation_failure(
+                seat_number=seat_number,
+                phase="public_speech",
+                error=exc,
+            )
         message = self.conversation.player_speech(
             seat_number=seat_number,
             content=content,
         )
+        self._generation_completed(seat_number, "public_speech")
         return message.model_dump(mode="json")
 
     async def queue_next_speaker(self) -> dict:
         queue = self.state.temporary_queue
         if not queue.active or queue.current is None:
             return {"message": None, "v5": self.snapshot()}
-        seat_number = queue.current
-        message = await self.generate_public_speech(seat_number)
-        queue.current_index += 1
-        if queue.current_index >= len(queue.order):
-            queue.active = False
+        failures = []
+        skipped_dead = []
+        while queue.active and queue.current is not None:
+            seat_number = queue.current
+            if seat_number not in self.engine.game_state.alive_players:
+                skipped_dead.append(seat_number)
+                queue.current_index += 1
+                continue
+
+            message = await self.generate_public_speech(
+                seat_number,
+                allow_dead=False,
+            )
+            queue.current_index += 1
+            if message.get("failed"):
+                failures.append(message)
+                continue
+
+            if queue.current_index >= len(queue.order):
+                queue.active = False
+                self.engine.record_event("TEMPORARY_SPEAKING_QUEUE_COMPLETED", {
+                    "order": queue.order,
+                })
+            return {
+                "message": message,
+                "failures": failures,
+                "skipped_dead": skipped_dead,
+                "v5": self.snapshot(),
+            }
+
+        queue.active = False
+        if failures:
+            self.engine.record_event("TEMPORARY_SPEAKING_QUEUE_FAILED", {
+                "order": queue.order,
+                "failures": [
+                    {
+                        "seat_number": item.get("seat_number"),
+                        "error_type": item.get("error_type"),
+                        "message": item.get("message"),
+                    }
+                    for item in failures
+                ],
+                "skipped_dead": skipped_dead,
+            })
+        else:
             self.engine.record_event("TEMPORARY_SPEAKING_QUEUE_COMPLETED", {
                 "order": queue.order,
+                "skipped_dead": skipped_dead,
             })
-        return {"message": message, "v5": self.snapshot()}
+        return {
+            "message": None,
+            "failures": failures,
+            "skipped_dead": skipped_dead,
+            "all_failed": bool(failures),
+            "v5": self.snapshot(),
+        }
 
     def queue_skip(self) -> dict:
         queue = self.state.temporary_queue
@@ -308,18 +436,27 @@ class WerewolfConversationV5Controller:
             return {"waiting_for_human": True, "seat_number": seat_number}
         self._thinking(seat_number, chat.chat_type)
         speech_type = "wolf" if chat.chat_type == "wolf" else "private"
-        content = await self._generate_natural_speech(
-            seat,
-            speech_type=speech_type,
-            current_phase=self.state.soft_phase,
-            private_chat=chat,
-        )
+        try:
+            content = await self._generate_natural_speech(
+                seat,
+                speech_type=speech_type,
+                current_phase=self.state.soft_phase,
+                private_chat=chat,
+            )
+        except Exception as exc:
+            return self._generation_failure(
+                seat_number=seat_number,
+                phase=chat.chat_type,
+                error=exc,
+                chat_id=chat.id,
+            )
         message = self.private_chats.add_message(
             chat.id,
             speaker=f"Seat {seat_number}",
             speaker_seat=seat_number,
             content=content,
         )
+        self._generation_completed(seat_number, chat.chat_type)
         return message.model_dump(mode="json")
 
     async def generate_wolf_chat_round(self) -> list[dict]:
@@ -406,47 +543,50 @@ class WerewolfConversationV5Controller:
         })
         return {"action": action.model_dump(mode="json"), "v5": self.snapshot()}
 
-    def start_vote_collection(self) -> dict:
+    def start_vote_collection(self, *, voters: list[int] | None = None) -> dict:
         self.state.vote_collection_active = True
+        self.state.vote_voters = self._normalize_vote_voters(voters)
+        self.state.vote_failures = []
         self.set_soft_phase("voting")
         self.engine.record_event("VOTE_COLLECTION_STARTED", {
             "round_number": self.engine.game_state.day_number,
+            "voters": self.state.vote_voters,
             "conversation_first": True,
         })
         return self.snapshot()
 
-    async def collect_ai_votes(self) -> dict:
+    async def collect_ai_votes(self, *, voters: list[int] | None = None) -> dict:
         self.state.vote_collection_active = True
         self.set_soft_phase("voting")
+        selected_voters = self._normalize_vote_voters(voters or self.state.vote_voters or None)
+        self.state.vote_voters = selected_voters
+        tasks = [
+            self._collect_vote_for_seat(self.engine.get_seat_by_number(seat_number))
+            for seat_number in selected_voters
+        ]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
         votes = []
-        for seat in self._alive_seats():
-            if self._is_human(seat.seat_number):
-                self.engine.record_event("HUMAN_TURN_WAITING", {
-                    "seat_number": seat.seat_number,
-                    "soft_phase": "voting",
-                })
-                continue
-            self._thinking(seat.seat_number, "voting")
-            agent_input = self._agent_input(
-                seat,
-                current_phase="voting",
-                available_actions=["vote"],
-            )
-            try:
-                action = await self.agent_factory(seat).decide(agent_input)
-            except Exception:
-                action = await HeuristicWerewolfAgent().decide(agent_input)
-            vote = action.to_werewolf_action(seat.seat_number)
-            if vote.action_type == "vote" and vote.target_seat is not None:
-                self.engine.submit_action(vote)
-                self.engine.record_event("VOTE_CAST", {
-                    "seat_number": seat.seat_number,
-                    "target": vote.target_seat,
-                    "conversation_first": True,
-                })
-                votes.append(vote.model_dump(mode="json"))
+        failures = []
+        for seat_number, result in zip(selected_voters, results):
+            if isinstance(result, Exception):
+                failure = self._generation_failure(
+                    seat_number=seat_number,
+                    phase="voting",
+                    error=result,
+                )
+                failures.append(failure)
+            elif result.get("failed"):
+                failures.append(result)
+            elif result.get("vote"):
+                votes.append(result["vote"])
+        self.state.vote_failures = failures
         self.engine.record_event("VOTE_COUNT_UPDATED", {"vote_counts": self.vote_count()})
-        return {"votes": votes, "vote_counts": self.vote_count(), "v5": self.snapshot()}
+        return {
+            "votes": votes,
+            "failures": failures,
+            "vote_counts": self.vote_count(),
+            "v5": self.snapshot(),
+        }
 
     def vote_count(self) -> dict[int, int]:
         targets = [
@@ -511,6 +651,32 @@ class WerewolfConversationV5Controller:
             available_actions=["speak"],
         )
 
+    def context_inspector(self, seat_number: int, *, include_messages: bool = False) -> dict:
+        return build_god_context_inspector(
+            self.engine,
+            viewer_seat=seat_number,
+            current_phase=self._soft_phase_label(),
+            conversation=self.conversation,
+            private_chats=self.private_chats,
+            include_messages=include_messages,
+        )
+
+    def ensure_seat_private_chat(self, seat_number: int) -> WerewolfPrivateChat:
+        self.engine.get_seat_by_number(seat_number)
+        chat_type = f"private:seat{seat_number}"
+        for chat in self.private_chats.list_visible_chats(god=True):
+            if chat.chat_type == chat_type:
+                return chat
+            if (
+                chat.chat_type == "god_seat"
+                and chat.participants == [seat_number]
+            ):
+                return chat
+        return self.private_chats.create_chat(
+            participants=[seat_number],
+            chat_type=chat_type,
+        )
+
     def suggested_next_step(self) -> str:
         queue = self.state.temporary_queue
         if queue.active:
@@ -538,16 +704,93 @@ class WerewolfConversationV5Controller:
             private_chat=private_chat,
         )
         if hasattr(agent, "speak"):
-            return (await agent.speak(agent_input, speech_type=speech_type)).strip()
-        action = await agent.decide(agent_input)
-        content = (
-            action.metadata.get("content")
-            or action.metadata.get("reason")
-            or ""
-        ).strip()
+            content = await asyncio.wait_for(
+                agent.speak(agent_input, speech_type=speech_type),
+                timeout=self.generation_timeout_seconds,
+            )
+            content = strip_internal_reasoning_blocks(content)
+            if not content:
+                raise ValueError("Werewolf agent returned empty speech.")
+            return content
+        action = await asyncio.wait_for(
+            agent.decide(agent_input),
+            timeout=self.generation_timeout_seconds,
+        )
+        content = extract_final_text(action.metadata)
         if not content:
             raise ValueError("Agent did not provide speech content.")
         return content
+
+    async def _collect_vote_for_seat(self, seat) -> dict:
+        if self._is_human(seat.seat_number):
+            self.engine.record_event("HUMAN_TURN_WAITING", {
+                "seat_number": seat.seat_number,
+                "soft_phase": "voting",
+            })
+            return {"waiting_for_human": True, "seat_number": seat.seat_number}
+        self._thinking(seat.seat_number, "voting")
+        agent_input = self._agent_input(
+            seat,
+            current_phase="voting",
+            available_actions=["vote"],
+        )
+        try:
+            action = await asyncio.wait_for(
+                self.agent_factory(seat).decide(agent_input),
+                timeout=self.generation_timeout_seconds,
+            )
+        except Exception as exc:
+            return self._generation_failure(
+                seat_number=seat.seat_number,
+                phase="voting",
+                error=exc,
+            )
+        vote = action.to_werewolf_action(seat.seat_number)
+        if vote.action_type == "vote" and vote.target_seat in self.engine.game_state.alive_players:
+            self.engine.submit_action(vote)
+            self.engine.record_event("VOTE_CAST", {
+                "seat_number": seat.seat_number,
+                "target": vote.target_seat,
+                "conversation_first": True,
+            })
+            self._generation_completed(seat.seat_number, "voting")
+            return {"vote": vote.model_dump(mode="json")}
+        self._generation_completed(seat.seat_number, "voting")
+        return {"abstained": True, "seat_number": seat.seat_number}
+
+    def _generation_failure(
+        self,
+        *,
+        seat_number: int,
+        phase: str,
+        error: BaseException,
+        chat_id: str | None = None,
+    ) -> dict:
+        error_type = _generation_error_type(error)
+        payload = {
+            "seat_number": seat_number,
+            "phase": phase,
+            "soft_phase": self.state.soft_phase,
+            "error_type": error_type,
+            "message": _user_generation_message(error_type, seat_number),
+            "technical_detail": str(error),
+        }
+        if chat_id is not None:
+            payload["chat_id"] = chat_id
+        self.engine.record_event("AI_GENERATION_FAILED", payload)
+        self.engine.current_actor = None
+        return {
+            "failed": True,
+            **payload,
+        }
+
+    def _generation_completed(self, seat_number: int, phase: str) -> None:
+        self.engine.current_actor = None
+        self.engine.record_event("AI_GENERATION_COMPLETED", {
+            "seat_number": seat_number,
+            "phase": phase,
+            "soft_phase": self.state.soft_phase,
+        })
 
     def _agent_input(
         self,
@@ -558,47 +801,23 @@ class WerewolfConversationV5Controller:
         private_chat: WerewolfPrivateChat | None = None,
     ) -> WerewolfAgentInput:
         seat_id = seat.id
-        public_messages = self.conversation.list_messages()
-        public_history = [
-            f"{message.speaker}: {message.content}"
-            for message in public_messages
-        ]
-        private_history = list(self.engine.memory_store.visible_for_seat(seat.seat_number).private_history)
-        private_information = list(self.engine.state.information.private_information.get(seat_id, []))
-        if private_chat is not None:
-            private_history.extend(
-                f"{message.speaker}: {message.content}"
-                for message in private_chat.messages
-            )
-        memory = self.engine.memory_store.visible_for_seat(seat.seat_number)
-        memory_payload = memory.model_dump(mode="json")
-        memory_payload["public_messages"] = public_history
-        memory_payload["publicly_announced_deaths"] = list(self.state.public_announced_deaths)
-        if private_chat and private_chat.chat_type == "wolf":
-            memory_payload["wolf_messages"] = [
-                f"{message.speaker}: {message.content}"
-                for message in private_chat.messages
-            ]
-        visible = InformationContext(
-            public_information=[
-                f"Soft phase: {self._soft_phase_label()}",
-                f"Alive players: {self.engine.game_state.alive_players}",
-                f"Publicly announced deaths: {self.state.public_announced_deaths}",
-                "Public knowledge comes only from Public Hall and God announcements.",
-            ],
-            private_information={seat_id: private_information},
-            visible_to=[seat_id],
+        context = build_visible_context(
+            self.engine,
+            viewer_seat=seat.seat_number,
+            current_phase=current_phase,
+            conversation=self.conversation,
+            private_chats=self.private_chats,
         )
         return WerewolfAgentInput(
             seat_id=seat_id,
             seat_number=seat.seat_number,
             role=seat.role,
-            visible_information=visible,
-            public_history=public_history,
-            conversation_history=public_history,
-            private_information=private_information,
-            private_history=private_history,
-            memory=memory_payload,
+            visible_information=context.visible_information,
+            public_history=context.public_history,
+            conversation_history=context.public_history,
+            private_information=context.private_information,
+            private_history=context.private_history,
+            memory=context.memory,
             available_actions=available_actions,
             current_phase=current_phase,
         )
@@ -652,6 +871,89 @@ class WerewolfConversationV5Controller:
             direction=order.direction,
         )
 
+    def _parse_god_instruction(self, content: str) -> dict:
+        mentioned = self._mentioned_seats(content)
+        if self._mentions_all(content):
+            mentioned = list(self.engine.game_state.alive_players)
+
+        if self._looks_like_vote_start(content):
+            return {
+                "type": "vote",
+                "seats": self._normalize_vote_voters(mentioned or None),
+                "description": "Vote collection / 投票收集",
+            }
+
+        explicit_speech = self._looks_like_speech_request(content)
+        if mentioned and explicit_speech:
+            return {
+                "type": "parallel_speech" if self._looks_like_parallel_request(content) else "sequential_speech",
+                "seats": mentioned,
+                "allow_dead": True,
+                "description": "Mentioned seat speech / 指定座位发言",
+            }
+
+        ranged = self._range_order_from_text(content)
+        if ranged:
+            return {
+                "type": "sequential_speech",
+                "seats": ranged,
+                "allow_dead": False,
+                "description": "Range speech order / 区间顺位发言",
+            }
+
+        listed = self._list_order_from_text(content)
+        if listed:
+            return {
+                "type": "parallel_speech" if self._looks_like_parallel_request(content) else "sequential_speech",
+                "seats": listed,
+                "allow_dead": False,
+                "description": "Listed speech order / 指定列表发言",
+            }
+
+        queue = self._queue_from_text(content)
+        if queue:
+            return {
+                "type": "queue",
+                "seats": queue.order,
+                "direction": queue.direction,
+                "description": "Temporary speaking queue / 临时发言队列",
+            }
+
+        return {"type": "none", "seats": [], "description": "No automated action / 无自动行动"}
+
+    def _range_order_from_text(self, content: str) -> list[int]:
+        if not self._looks_like_speech_request(content):
+            return []
+        match = re.search(r"(\d+)\s*(?:到|至|-)\s*(\d+)\s*号?.*?(?:依次|轮流|发言)", content)
+        if not match:
+            return []
+        start = int(match.group(1))
+        end = int(match.group(2))
+        step = 1 if end >= start else -1
+        seats = list(range(start, end + step, step))
+        return [seat for seat in seats if seat in self.engine.game_state.alive_players]
+
+    def _list_order_from_text(self, content: str) -> list[int]:
+        if not self._looks_like_speech_request(content):
+            return []
+        if not re.search(r"(让|请|invite|ask)", content, re.I):
+            return []
+        found = []
+        for match in re.finditer(r"(\d+)\s*号", content):
+            seat = int(match.group(1))
+            if seat not in found:
+                found.append(seat)
+        return found
+
+    def _normalize_vote_voters(self, voters: list[int] | None = None) -> list[int]:
+        alive = set(self.engine.game_state.alive_players)
+        source = voters or list(self.engine.game_state.alive_players)
+        normalized = []
+        for seat in source:
+            if seat in alive and seat not in normalized:
+                normalized.append(seat)
+        return normalized
+
     @staticmethod
     def _mentioned_seats(content: str) -> list[int]:
         found = []
@@ -664,6 +966,23 @@ class WerewolfConversationV5Controller:
     @staticmethod
     def _mentions_all(content: str) -> bool:
         return "@all" in content.lower() or "@所有人" in content
+
+    @staticmethod
+    def _looks_like_speech_request(content: str) -> bool:
+        lower = content.lower()
+        return (
+            any(keyword in content for keyword in ("发言", "说话", "回答", "回复", "接着说", "先说", "说"))
+            or any(keyword in lower for keyword in ("speak", "reply", "answer", "respond"))
+        )
+
+    @staticmethod
+    def _looks_like_parallel_request(content: str) -> bool:
+        lower = content.lower()
+        return (
+            any(keyword in content for keyword in ("同时", "一起"))
+            or "together" in lower
+            or "parallel" in lower
+        )
 
     @staticmethod
     def _looks_like_vote_start(content: str) -> bool:

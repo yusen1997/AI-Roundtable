@@ -3,6 +3,23 @@ from pydantic import BaseModel, Field
 from app.simulation.models import SimulationEvent
 
 
+TECHNICAL_EVENT_TYPES = {
+    "AI_THINKING",
+    "AI_GENERATING",
+    "AI_GENERATION_FAILED",
+    "AI_GENERATION_COMPLETED",
+    "AI_ERROR",
+    "HUMAN_TURN_WAITING",
+    "TEMPORARY_SPEAKING_QUEUE_FAILED",
+}
+
+PRIVATE_EVENT_TYPES = {
+    "PRIVATE_CHAT_CREATED",
+    "PRIVATE_CHAT_MESSAGE",
+    "WOLF_CHAT_MESSAGE",
+}
+
+
 class WerewolfMemory(BaseModel):
     """Seat-scoped memory. Never stores other players' hidden roles."""
 
@@ -24,6 +41,8 @@ class WerewolfMemory(BaseModel):
 
     def remember_public_event(self, event: SimulationEvent) -> None:
         if event.event_type == "ROLE_ASSIGNED":
+            return
+        if event.event_type in TECHNICAL_EVENT_TYPES or event.event_type in PRIVATE_EVENT_TYPES:
             return
         self.public_events.append(event.model_dump(mode="json"))
 

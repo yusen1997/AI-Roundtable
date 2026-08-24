@@ -16,6 +16,8 @@ const liveStatus = ref("idle");
 const isLive = ref(false);
 const privateChat = ref(null);
 const privateChatLoading = ref(false);
+const thinkingSeats = ref([]);
+const contextInspector = ref(null);
 let streamAbortController = null;
 
 watch(
@@ -76,20 +78,38 @@ async function startHostedVote() {
 
 async function generateSpeech() {
   liveStatus.value = "Seat thinking... / 玩家正在思考...";
-  await apiRequest(`/api/werewolf/${simulationId.value}/speaker/next`, { method: "POST" });
-  await restoreGame();
+  try {
+    await apiRequest(`/api/werewolf/${simulationId.value}/speaker/next`, { method: "POST" });
+  } catch (error) {
+    showGenerationError(error);
+  } finally {
+    clearAllThinkingSeats();
+    await restoreGame();
+  }
 }
 
 async function generateVote() {
   liveStatus.value = "Voting... / 正在投票...";
-  await apiRequest(`/api/werewolf/${simulationId.value}/ai-vote/start`, { method: "POST" });
-  await restoreGame();
+  try {
+    await apiRequest(`/api/werewolf/${simulationId.value}/ai-vote/start`, { method: "POST" });
+  } catch (error) {
+    showGenerationError(error);
+  } finally {
+    clearAllThinkingSeats();
+    await restoreGame();
+  }
 }
 
 async function generateNightAction() {
   liveStatus.value = "Night actions... / 正在处理夜晚行动...";
-  await apiRequest(`/api/werewolf/${simulationId.value}/night-action/start`, { method: "POST" });
-  await restoreGame();
+  try {
+    await apiRequest(`/api/werewolf/${simulationId.value}/night-action/start`, { method: "POST" });
+  } catch (error) {
+    showGenerationError(error);
+  } finally {
+    clearAllThinkingSeats();
+    await restoreGame();
+  }
 }
 
 async function sendGodMessage(content) {
@@ -106,26 +126,26 @@ async function sendGodMessage(content) {
 }
 
 async function generatePublicSpeech(seatNumber) {
+  startThinkingSeat(seatNumber);
   liveStatus.value = `Seat ${seatNumber} thinking... / ${seatNumber}号正在思考...`;
-  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/public-speech/${seatNumber}`, {
-    method: "POST",
-  });
-  await restoreGame();
+  try {
+    const result = await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/public-speech/${seatNumber}`, {
+      method: "POST",
+    });
+    handleGenerationResult(result?.message || result);
+  } catch (error) {
+    showGenerationError(error, seatNumber);
+  } finally {
+    stopThinkingSeat(seatNumber);
+    await restoreGame();
+  }
 }
 
 async function openPrivateChat({ seatNumber }) {
   privateChatLoading.value = true;
   try {
-    await loadGodView();
-    const existing = findPrivateChat((chat) => (
-      chat.chat_type === "god_seat"
-      && chat.participants?.length === 1
-      && chat.participants[0] === seatNumber
-    ));
-    const chat = existing || await apiRequest(`/api/werewolf/${simulationId.value}/private-chat`, {
+    const chat = await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/private-chat/seat/${seatNumber}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ participants: [seatNumber], chat_type: "god_seat" }),
     });
     privateChat.value = await apiRequest(`/api/werewolf/${simulationId.value}/private-chat/${chat.id}?god=true`);
   } finally {
@@ -172,14 +192,22 @@ async function sendPrivateMessage({ chatId, content }) {
 }
 
 async function generatePrivateAiReply({ chatId, seat }) {
+  if (seat) startThinkingSeat(seat);
   liveStatus.value = `Seat ${seat || ""} thinking... / 正在思考...`;
-  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/private-chat/${chatId}/ai-reply`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ seat }),
-  });
-  privateChat.value = await apiRequest(`/api/werewolf/${simulationId.value}/private-chat/${chatId}?god=true`);
-  await restoreGame();
+  try {
+    const result = await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/private-chat/${chatId}/ai-reply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ seat }),
+    });
+    handleGenerationResult(result);
+    privateChat.value = await apiRequest(`/api/werewolf/${simulationId.value}/private-chat/${chatId}?god=true`);
+  } catch (error) {
+    showGenerationError(error, seat);
+  } finally {
+    if (seat) stopThinkingSeat(seat);
+    await restoreGame();
+  }
 }
 
 async function setSoftPhase({ phase, customStage }) {
@@ -192,8 +220,22 @@ async function setSoftPhase({ phase, customStage }) {
 }
 
 async function queueNext() {
-  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/queue/next`, { method: "POST" });
-  await restoreGame();
+  const currentSeat = state.value?.conversation_v5?.temporary_queue?.current;
+  if (currentSeat) startThinkingSeat(currentSeat);
+  try {
+    const result = await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/queue/next`, { method: "POST" });
+    handleGenerationResult(result?.message || result);
+    if (result?.failures?.length) {
+      liveStatus.value = result.all_failed
+        ? "All remaining players failed to generate responses. / 所有剩余玩家均发言失败。"
+        : `${result.failures.length} player(s) failed; queue continued. / ${result.failures.length}位玩家失败，队列已继续。`;
+    }
+  } catch (error) {
+    showGenerationError(error, currentSeat);
+  } finally {
+    clearAllThinkingSeats();
+    await restoreGame();
+  }
 }
 
 async function queueSkip() {
@@ -206,15 +248,29 @@ async function queueStop() {
   await restoreGame();
 }
 
-async function startV5Vote() {
-  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/vote/start`, { method: "POST" });
+async function startV5Vote({ voters } = {}) {
+  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/vote/start`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ voters: voters || [] }),
+  });
   await restoreGame();
 }
 
-async function collectV5Votes() {
+async function collectV5Votes({ voters } = {}) {
   liveStatus.value = "Collecting AI votes... / 正在收集AI投票...";
-  await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/vote/ai`, { method: "POST" });
-  await restoreGame();
+  try {
+    await apiRequest(`/api/werewolf/${simulationId.value}/conversation-v5/vote/ai`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ voters: voters || [] }),
+    });
+  } catch (error) {
+    showGenerationError(error);
+  } finally {
+    clearAllThinkingSeats();
+    await restoreGame();
+  }
 }
 
 async function markDead({ seat }) {
@@ -271,8 +327,10 @@ async function confirmGameEnd({ winningTeam }) {
   await restoreGame();
 }
 
-function findPrivateChat(predicate) {
-  return (godView.value?.private_chats || []).find(predicate);
+async function loadContextInspector({ seat }) {
+  contextInspector.value = await apiRequest(
+    `/api/werewolf/${simulationId.value}/conversation-v5/context-inspector/${seat}`,
+  );
 }
 
 async function startLiveStream() {
@@ -316,11 +374,54 @@ function handleSseFrame(frame) {
   if (event.event_type === "REPLAY_COMPLETE") return;
   events.value = [...events.value, event];
   if (event.event_type === "AI_THINKING") {
+    startThinkingSeat(event.payload?.seat_number);
     liveStatus.value = `Seat ${event.payload?.seat_number} thinking... / 正在思考...`;
+  }
+  if (
+    event.event_type === "PLAYER_SPEECH"
+    || event.event_type === "AI_GENERATION_FAILED"
+    || event.event_type === "AI_GENERATION_COMPLETED"
+  ) {
+    stopThinkingSeat(event.payload?.seat_number);
   }
   if (event.event_type === "PLAYER_SPEECH") {
     loadConversation();
   }
+  if (event.event_type === "AI_GENERATION_FAILED") {
+    liveStatus.value = event.payload?.message || "AI generation failed. / AI发言失败。";
+  }
+}
+
+function startThinkingSeat(seatNumber) {
+  const normalized = Number(seatNumber || 0);
+  if (!normalized) return;
+  thinkingSeats.value = [...new Set([...thinkingSeats.value, normalized])];
+}
+
+function stopThinkingSeat(seatNumber) {
+  const normalized = Number(seatNumber || 0);
+  if (!normalized) return;
+  thinkingSeats.value = thinkingSeats.value.filter((item) => item !== normalized);
+}
+
+function clearAllThinkingSeats() {
+  thinkingSeats.value = [];
+}
+
+function handleGenerationResult(result) {
+  if (result?.failed) {
+    liveStatus.value = result.message || "AI generation failed. / AI发言失败。";
+  } else if (result?.waiting_for_human) {
+    liveStatus.value = `Seat ${result.seat_number} waiting for human input. / ${result.seat_number}号等待真人输入。`;
+  } else {
+    liveStatus.value = "AI generation completed. / AI发言完成。";
+  }
+}
+
+function showGenerationError(error, seatNumber = null) {
+  liveStatus.value = seatNumber
+    ? `Seat ${seatNumber} failed to generate. / ${seatNumber}号发言失败。`
+    : "AI generation failed. / AI发言失败。";
 }
 </script>
 
@@ -348,6 +449,8 @@ function handleSseFrame(frame) {
           :live-status="liveStatus"
           :private-chat="privateChat"
           :private-chat-loading="privateChatLoading"
+          :thinking-seats="thinkingSeats"
+          :context-inspector="contextInspector"
           @god-start="startGodMode"
           @god-advance="advanceGodMode"
           @start-vote="startHostedVote"
@@ -370,6 +473,7 @@ function handleSseFrame(frame) {
           @set-soft-phase="setSoftPhase"
           @start-v5-vote="startV5Vote"
           @collect-v5-votes="collectV5Votes"
+          @load-context-inspector="loadContextInspector"
           @mark-dead="markDead"
           @mark-alive="markAlive"
           @record-wolf-kill="recordWolfKill"

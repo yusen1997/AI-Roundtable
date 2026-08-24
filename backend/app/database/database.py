@@ -103,6 +103,20 @@ def initialize_database() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_user_custom_models_user_id
             ON user_custom_models(user_id);
+
+            CREATE TABLE IF NOT EXISTS agent_memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                agent_name TEXT NOT NULL COLLATE NOCASE,
+                memory_type TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_agent_memories_user_agent
+            ON agent_memories(user_id, agent_name);
                 """
             )
             columns = {

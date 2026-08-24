@@ -5,10 +5,13 @@ from collections.abc import AsyncGenerator
 import httpx
 
 from app.models.chat import ChatMessage
+from app.core.response_cleaner import StreamingResponseCleaner, sanitize_response
 from app.providers.base import AIProvider
 from app.providers.capabilities import adapt_request_parameters
 from app.providers.capabilities import get_model_capabilities
 from app.providers.response_styles import COMPLETENESS_INSTRUCTION, STYLE_CONFIG
+from app.providers.errors import AuthenticationError
+from app.providers.retry import ProviderRetryPolicy
 
 
 class ClaudeProvider(AIProvider):
@@ -32,6 +35,7 @@ class ClaudeProvider(AIProvider):
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.messages_endpoint = self._normalize_messages_endpoint(self.base_url)
+        self.retry_policy = ProviderRetryPolicy()
 
     @property
     def model_name(self) -> str:
@@ -53,26 +57,35 @@ class ClaudeProvider(AIProvider):
         effective = self._effective_parameters(max_tokens)
         start_time = time.perf_counter()
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            request_max_tokens = effective.get(
+        payload = {
+            "model": self.model,
+            "system": self._system_prompt(discussion_style),
+            "messages": self._build_messages(messages),
+            "temperature": effective.get("temperature", self.temperature),
+        }
+        if max_tokens is not None:
+            payload["max_tokens"] = effective.get(
                 "max_tokens",
                 self._provider_required_max_tokens(max_tokens),
             )
-            response = await client.post(
-                self.messages_endpoint,
-                headers=self._headers(),
-                json={
-                    "model": self.model,
-                    "system": self._system_prompt(discussion_style),
-                    "messages": self._build_messages(messages),
-                    "temperature": effective.get("temperature", self.temperature),
-                    "max_tokens": request_max_tokens,
-                },
-            )
-            response.raise_for_status()
-            data = response.json()
 
-        content = self._extract_content(data)
+        async def request_message():
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                response = await client.post(
+                    self.messages_endpoint,
+                    headers=self._headers(),
+                    json=payload,
+                )
+                response.raise_for_status()
+                return response.json()
+
+        data = await self.retry_policy.run(
+            request_message,
+            provider_name=self.name,
+            model=self.model,
+        )
+
+        content = sanitize_response(data)
         finish_reason = data.get("stop_reason")
         usage = data.get("usage", {})
 
@@ -122,14 +135,16 @@ class ClaudeProvider(AIProvider):
             "system": self._system_prompt(discussion_style),
             "messages": self._build_messages(messages),
             "temperature": effective.get("temperature", requested_temperature),
-            "max_tokens": effective.get(
-                "max_tokens",
-                self._provider_required_max_tokens(requested_max_tokens),
-            ),
             "stream": True,
         }
+        if requested_max_tokens is not None:
+            payload["max_tokens"] = effective.get(
+                "max_tokens",
+                self._provider_required_max_tokens(requested_max_tokens),
+            )
 
         content_parts: list[str] = []
+        cleaner = StreamingResponseCleaner()
         finish_reason = None
         usage = {}
 
@@ -152,14 +167,20 @@ class ClaudeProvider(AIProvider):
                     if event_type == "content_block_delta":
                         delta = event.get("delta", {}).get("text", "")
                         if delta:
-                            content_parts.append(delta)
-                            yield {"type": "token", "content": delta}
+                            cleaned_delta = cleaner.feed(delta)
+                            if cleaned_delta:
+                                content_parts.append(cleaned_delta)
+                                yield {"type": "token", "content": cleaned_delta}
                     elif event_type == "message_delta":
                         finish_reason = event.get("delta", {}).get("stop_reason")
                         usage = event.get("usage", usage)
                     elif event_type == "message_stop":
                         finish_reason = finish_reason or "stop"
 
+        tail = cleaner.finish()
+        if tail:
+            content_parts.append(tail)
+            yield {"type": "token", "content": tail}
         content = "".join(content_parts).strip()
         if not content:
             raise RuntimeError(f"{self.name} returned an empty response.")
@@ -178,9 +199,11 @@ class ClaudeProvider(AIProvider):
 
     def _headers(self) -> dict[str, str]:
         if not self.api_key:
-            raise RuntimeError(
+            raise AuthenticationError(
                 f"{self.name} API key is not configured. "
-                "Please add a user API key or set the server environment variable."
+                "Please add a user API key or set the server environment variable.",
+                provider_name=self.name,
+                model=self.model,
             )
         return {
             "x-api-key": self.api_key,
@@ -189,6 +212,8 @@ class ClaudeProvider(AIProvider):
         }
 
     def _configured_max_tokens(self) -> int | None:
+        if getattr(self, "omit_output_token_parameter", False):
+            return None
         requested = self.max_tokens
         if requested is None:
             style = getattr(self, "response_style", "normal")
@@ -235,6 +260,18 @@ class ClaudeProvider(AIProvider):
         )
 
     def _system_prompt(self, discussion_style: str) -> str:
+        if getattr(self, "omit_output_token_parameter", False):
+            return "\n".join(
+                [
+                    f"You are {self.name}.",
+                    self.system_prompt,
+                    "You are playing Werewolf as a natural-language participant.",
+                    "Speak naturally, completely, and only from visible game information.",
+                    "Use short replies for simple situations and expand only when reasoning is needed.",
+                    "Do not repeat points just to be longer, and do not stop mid-sentence due to a preset length.",
+                    self._style_instruction(discussion_style),
+                ]
+            )
         style = getattr(self, "response_style", "normal")
         return "\n".join(
             [

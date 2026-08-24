@@ -2,6 +2,7 @@ from openai import AsyncOpenAI
 import time
 
 from app.models.chat import ChatMessage
+from app.core.response_cleaner import StreamingResponseCleaner, sanitize_response
 from app.providers.base import AIProvider
 from app.providers.capabilities import adapt_request_parameters
 from app.providers.capabilities import get_model_capabilities
@@ -11,6 +12,8 @@ from app.providers.response_styles import (
     KIMI_STYLE_TOKEN_LIMITS,
     STYLE_CONFIG,
 )
+from app.providers.errors import AuthenticationError
+from app.providers.retry import ProviderRetryPolicy
 
 
 LEAKED_PLANNING_PHRASES = (
@@ -26,8 +29,7 @@ LEAKED_PLANNING_PHRASES = (
 def _response_content(response) -> str | None:
     """Return only provider-designated visible content, never reasoning data."""
 
-    message = response.choices[0].message
-    return getattr(message, "content", None)
+    return sanitize_response(response)
 
 
 def _contains_internal_planning(content: str) -> bool:
@@ -68,6 +70,7 @@ class OpenAICompatibleProvider(AIProvider):
         self.capabilities = capabilities
         self.supports_streaming = supports_streaming
         self.supports_system_prompt = supports_system_prompt
+        self.retry_policy = ProviderRetryPolicy()
 
 
 
@@ -127,10 +130,14 @@ class OpenAICompatibleProvider(AIProvider):
 
 
         response = (
-            await self.client.chat.completions.create(
+            await self._retry_policy().run(
+                lambda: self.client.chat.completions.create(
+                    model=self.model,
+                    messages=api_messages,
+                    **effective_parameters,
+                ),
+                provider_name=self.name,
                 model=self.model,
-                messages=api_messages,
-                **effective_parameters,
             )
         )
 
@@ -256,10 +263,14 @@ class OpenAICompatibleProvider(AIProvider):
 
 
             retry_response = (
-                await self.client.chat.completions.create(
+                await self._retry_policy().run(
+                    lambda: self.client.chat.completions.create(
+                        model=self.model,
+                        messages=retry_messages,
+                        **effective_parameters,
+                    ),
+                    provider_name=self.name,
                     model=self.model,
-                    messages=retry_messages,
-                    **effective_parameters,
                 )
             )
 
@@ -317,10 +328,14 @@ class OpenAICompatibleProvider(AIProvider):
                     ),
                 },
             ]
-            rewrite_response = await self.client.chat.completions.create(
+            rewrite_response = await self._retry_policy().run(
+                lambda: self.client.chat.completions.create(
+                    model=self.model,
+                    messages=rewrite_messages,
+                    **effective_parameters,
+                ),
+                provider_name=self.name,
                 model=self.model,
-                messages=rewrite_messages,
-                **effective_parameters,
             )
             content = _response_content(rewrite_response)
             finish_reason = getattr(
@@ -352,7 +367,8 @@ class OpenAICompatibleProvider(AIProvider):
 
 
     def _configured_max_tokens(self) -> int | None:
-        capability = self._capabilities().get("max_tokens", {})
+        if getattr(self, "omit_output_token_parameter", False):
+            return None
         requested = getattr(self, "max_tokens", None)
         if requested is None:
             style = getattr(self, "response_style", "normal")
@@ -470,14 +486,19 @@ class OpenAICompatibleProvider(AIProvider):
         )
 
         async def request_stream(request_messages):
-            return await self.client.chat.completions.create(
+            return await self._retry_policy().run(
+                lambda: self.client.chat.completions.create(
+                    model=self.model,
+                    messages=request_messages,
+                    stream=True,
+                    **effective_parameters,
+                ),
+                provider_name=self.name,
                 model=self.model,
-                messages=request_messages,
-                stream=True,
-                **effective_parameters,
             )
 
         content_parts: list[str] = []
+        cleaner = StreamingResponseCleaner()
         finish_reason = None
         stream = await request_stream(api_messages)
         async for chunk in stream:
@@ -487,10 +508,17 @@ class OpenAICompatibleProvider(AIProvider):
             choice = choices[0]
             delta = getattr(getattr(choice, "delta", None), "content", None)
             if delta:
-                content_parts.append(delta)
-                yield {"type": "token", "content": delta}
+                cleaned_delta = cleaner.feed(delta)
+                if cleaned_delta:
+                    content_parts.append(cleaned_delta)
+                    yield {"type": "token", "content": cleaned_delta}
             if getattr(choice, "finish_reason", None) is not None:
                 finish_reason = choice.finish_reason
+
+        tail = cleaner.finish()
+        if tail:
+            content_parts.append(tail)
+            yield {"type": "token", "content": tail}
 
         if not "".join(content_parts).strip():
             retry_messages = [
@@ -504,6 +532,8 @@ class OpenAICompatibleProvider(AIProvider):
                 },
             ]
             stream = await request_stream(retry_messages)
+            cleaner = StreamingResponseCleaner()
+            content_parts = []
             async for chunk in stream:
                 choices = getattr(chunk, "choices", None) or []
                 if not choices:
@@ -511,10 +541,16 @@ class OpenAICompatibleProvider(AIProvider):
                 choice = choices[0]
                 delta = getattr(getattr(choice, "delta", None), "content", None)
                 if delta:
-                    content_parts.append(delta)
-                    yield {"type": "token", "content": delta}
+                    cleaned_delta = cleaner.feed(delta)
+                    if cleaned_delta:
+                        content_parts.append(cleaned_delta)
+                        yield {"type": "token", "content": cleaned_delta}
                 if getattr(choice, "finish_reason", None) is not None:
                     finish_reason = choice.finish_reason
+            tail = cleaner.finish()
+            if tail:
+                content_parts.append(tail)
+                yield {"type": "token", "content": tail}
 
         content = "".join(content_parts).strip()
         if not content:
@@ -643,13 +679,29 @@ class OpenAICompatibleProvider(AIProvider):
 
     def _ensure_api_key_configured(self) -> None:
         if not getattr(self, "api_key_configured", True):
-            raise RuntimeError(
+            raise AuthenticationError(
                 f"{self.name} API key is not configured. "
                 "Add it in Account API Key Management or set the server "
-                "environment variable."
+                "environment variable.",
+                provider_name=self.name,
+                model=self.model,
             )
 
+    def _retry_policy(self) -> ProviderRetryPolicy:
+        if not hasattr(self, "retry_policy"):
+            self.retry_policy = ProviderRetryPolicy()
+        return self.retry_policy
+
     def _response_style_instruction(self) -> str:
+        if getattr(self, "omit_output_token_parameter", False):
+            return (
+                "Respond naturally and completely for the current Werewolf game context.\n"
+                "狼人杀发言应自然、完整，并符合当前游戏语境。\n"
+                "Use a short answer for simple situations and expand only when reasoning is needed.\n"
+                "简单情况简短表达；复杂局势可以完整展开推理。\n"
+                "Do not repeat points just to be longer, and never stop mid-sentence because of a preset length.\n"
+                "不要为了凑长度重复观点，也不要因为预设长度把句子说到一半停止。"
+            )
         style = getattr(self, "response_style", "normal")
         instructions = [
             STYLE_CONFIG[style]["instruction"],

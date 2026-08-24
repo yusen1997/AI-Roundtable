@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 from app.database.custom_models import get_custom_model
 from app.models.chat import ParticipantConfig
 from app.models.custom_model import custom_model_capabilities
+from app.memory.memory_service import inject_memories_into_system_prompt
 from app.personas.templates import build_persona_prompt
 from app.providers.claude_provider import ClaudeProvider
 from app.providers.credentials import (
@@ -62,6 +63,11 @@ def create_provider(
         model_name=provider_name,
         persona_type=participant.persona_id or participant.persona_type,
         custom_instruction=participant.custom_instruction,
+    )
+    persona_prompt = inject_memories_into_system_prompt(
+        persona_prompt,
+        user_id=user_id,
+        agent_name=provider_name,
     )
 
     credentials = resolve_provider_credentials(model_id, user_id=user_id)
@@ -126,6 +132,11 @@ def create_custom_provider(
         model_name=record.display_name,
         persona_type=participant.persona_id or participant.persona_type,
         custom_instruction=participant.custom_instruction,
+    )
+    persona_prompt = inject_memories_into_system_prompt(
+        persona_prompt,
+        user_id=user_id,
+        agent_name=record.display_name,
     )
     provider = OpenAICompatibleProvider(
         name=record.display_name,

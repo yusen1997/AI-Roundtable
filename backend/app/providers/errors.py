@@ -9,6 +9,114 @@ class ProviderErrorInfo:
     detail: str
 
 
+class ProviderError(RuntimeError):
+    """Base provider exception with user-safe message and technical detail."""
+
+    retryable: bool = False
+    fallback_allowed: bool = False
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        provider_name: str | None = None,
+        model: str | None = None,
+        detail: str | None = None,
+        original_error: Exception | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.provider_name = provider_name
+        self.model = model
+        self.detail = detail or message
+        self.original_error = original_error
+
+
+class AuthenticationError(ProviderError):
+    retryable = False
+    fallback_allowed = False
+
+
+class RateLimitError(ProviderError):
+    retryable = True
+    fallback_allowed = True
+
+
+class TimeoutError(ProviderError):
+    retryable = True
+    fallback_allowed = True
+
+
+class InvalidRequestError(ProviderError):
+    retryable = False
+    fallback_allowed = False
+
+
+class ModelUnavailableError(ProviderError):
+    retryable = True
+    fallback_allowed = True
+
+
+class ServiceUnavailableError(ProviderError):
+    retryable = True
+    fallback_allowed = True
+
+
+def normalize_provider_error(
+    error: Exception,
+    *,
+    provider_name: str | None = None,
+    model: str | None = None,
+) -> ProviderError:
+    if isinstance(error, ProviderError):
+        return error
+
+    raw_detail = str(error)
+    normalized = raw_detail.lower()
+    status_code = getattr(error, "status_code", None) or getattr(
+        getattr(error, "response", None),
+        "status_code",
+        None,
+    )
+
+    common_kwargs = {
+        "provider_name": provider_name,
+        "model": model,
+        "detail": raw_detail,
+        "original_error": error,
+    }
+    if status_code in {401, 403} or any(
+        phrase in normalized
+        for phrase in (
+            "api key is not configured",
+            "invalid api key",
+            "missing credentials",
+            "unauthorized",
+            "forbidden",
+        )
+    ):
+        return AuthenticationError("Provider authentication failed.", **common_kwargs)
+    if status_code == 429 or "rate limit" in normalized or "too many requests" in normalized:
+        return RateLimitError("Provider rate limit reached.", **common_kwargs)
+    if status_code in {404} or any(
+        phrase in normalized
+        for phrase in ("model not found", "model unavailable", "no longer available")
+    ):
+        return ModelUnavailableError("Provider model is unavailable.", **common_kwargs)
+    if status_code in {400, 422} or any(
+        phrase in normalized
+        for phrase in ("unsupported parameter", "invalid request", "invalid parameter")
+    ):
+        return InvalidRequestError("Provider request is invalid.", **common_kwargs)
+    if status_code in {500, 502, 503, 504} or any(
+        phrase in normalized
+        for phrase in ("service unavailable", "bad gateway", "gateway timeout")
+    ):
+        return ServiceUnavailableError("Provider service is unavailable.", **common_kwargs)
+    if "timeout" in normalized or error.__class__.__name__.lower().endswith("timeouterror"):
+        return TimeoutError("Provider request timed out.", **common_kwargs)
+    return ProviderError("Provider request failed.", **common_kwargs)
+
+
 def summarize_provider_error(
     *,
     provider_name: str,
