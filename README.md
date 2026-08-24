@@ -1,306 +1,288 @@
-# 🤖 AI-Roundtable
+# AI-Roundtable
 
-## Multi-Agent AI Discussion Platform
+Multi-agent AI interaction platform.  
+多 Agent AI 互动平台。
 
-一个支持多 AI 模型参与讨论的智能圆桌系统。
+AI-Roundtable started as a structured AI roundtable discussion tool and has now evolved into a broader multi-agent platform. It supports structured discussions, open AI group chat, user-owned API keys, custom model endpoints, agent memory, and an experimental Werewolf simulation mode.
 
-AI-Roundtable allows multiple AI models to participate in structured discussions. Users can select different AI models, assign personas, and let them analyze topics from different perspectives.
-
-项目目标：
-
-- 让多个 AI 像真实圆桌会议一样交流
-- 结合不同模型的优势
-- 提供分析、辩论、头脑风暴等多种讨论方式
+AI-Roundtable 最初是一个 AI 圆桌讨论工具，现在已经扩展为多 Agent 平台。当前支持结构化讨论、自由 AI 群聊、用户 API Key、自定义模型、Agent 记忆，以及实验性的狼人杀模拟模式。
 
 ---
 
-# ✨ Features
+## Current Features / 当前核心功能
 
-## Multi-Model AI Discussion
+### Structured Discussion / 结构化讨论
 
-支持多个 AI Provider：
+Run multi-round discussions with multiple AI agents.  
+让多个 AI Agent 按轮次围绕主题发言。
+
+Supported discussion styles:
+
+- Meeting / 会议
+- Debate / 辩论
+- Brainstorm / 头脑风暴
+
+The final seat is treated as the Moderator persona for round summaries.  
+最后一个席位作为 Moderator / 主持人，用于每轮总结。
+
+### Open Conversation / 自由聊天
+
+Chat with multiple AI agents in a group-chat style session.  
+像群聊一样与多个 AI Agent 持续交流。
+
+Features include:
+
+- Session-based conversation history / 基于 Session 的历史记录
+- `@mention` routing / `@mention` 指定 AI 回复
+- Streaming response events / 流式响应事件
+
+### Werewolf Simulation / 狼人杀模拟
+
+Experimental AI Werewolf simulation mode.  
+实验性的 AI 狼人杀模拟模式。
+
+Current capabilities include:
+
+- Seat system / 席位系统
+- God-hosted game flow / 上帝主持流程
+- Conversation-first gameplay direction / 对话优先玩法方向
+- Player memory and information isolation / 玩家记忆与信息隔离
+- AI thinking / failure UI handling / AI 思考与失败状态处理
+
+### User Account / 用户系统
+
+Users can register, log in, and access account-specific settings.  
+用户可以注册、登录，并管理账号级配置。
+
+Authentication uses JWT.  
+认证使用 JWT。
+
+### User API Key Management / 用户 API Key 管理
+
+Logged-in users can save their own provider API keys.  
+登录用户可以保存自己的 AI Provider API Key。
+
+Provider credential priority:
+
+1. User API Key / 用户自己的 API Key
+2. Server `.env` fallback key / 服务器 `.env` 默认 Key
+
+API keys are encrypted before storage.  
+API Key 会加密后保存。
+
+### Custom AI Models / 自定义 AI 模型
+
+Users can add personal OpenAI-compatible endpoints.  
+用户可以添加个人 OpenAI-compatible 自定义模型。
+
+Custom models can be used in:
+
+- Structured Discussion / 结构化讨论
+- Open Conversation / 自由聊天
+- Werewolf Simulation / 狼人杀模拟
+
+### Agent Memory / Agent 记忆
+
+Users can manually create memories for all agents or a specific agent.  
+用户可以手动为全部 Agent 或指定 Agent 添加记忆。
+
+Memory is injected before provider calls through the shared provider factory.  
+记忆会通过统一 ProviderFactory 在调用模型前注入上下文。
+
+### Multi-provider AI Model Support / 多模型支持
+
+The backend uses a provider registry and capability adapter to support multiple model families with different parameter rules.  
+后端通过 Provider Registry 与 Capability Adapter 管理不同模型的参数兼容性。
+
+---
+
+## Supported AI Providers / 支持的 AI Provider
+
+Built-in providers:
 
 - DeepSeek
-- Kimi (Moonshot AI)
-- Doubao (Volcengine)
-- Qwen (Alibaba Cloud)
+- Kimi / Moonshot
+- Doubao
+- Qwen
+- ChatGPT / OpenAI
+- Gemini
+- Claude
+- GLM-5
+- MiniMax
+- Custom OpenAI-compatible models / 自定义 OpenAI-compatible 模型
 
-采用统一 Provider 架构，可扩展更多模型。
-
-## AI Persona System
-
-每个 AI 可以拥有不同角色：
-
-- Analyst（分析师）
-- Debater（辩论者）
-- Creative Thinker（创意者）
-- Teacher（教学者）
-- Moderator（主持人）
-
-不同 Persona 会影响：
-
-- 思考方式
-- 分析角度
-- 回答风格
-- 讨论行为
-
-## Discussion Modes
-
-支持多种讨论模式：
-
-### Meeting Mode
-
-合作型讨论：
-
-多个 AI 分析问题，共同寻找最佳方案。
-
-### Debate Mode
-
-辩论模式：
-
-AI 之间提出观点、反驳和补充。
-
-### Brainstorm Mode
-
-头脑风暴：
-
-探索更多可能性和创新方案。
+Provider configuration and defaults are defined in the backend provider registry and `.env.example`.  
+Provider 配置和默认值位于后端 provider registry 与 `.env.example`。
 
 ---
 
-# 🏗️ System Architecture
+## Project Structure / 项目结构
 
-```
-                 User
-                  |
-                  |
-             Vue Frontend
-                  |
-                  |
-                Nginx
-                  |
-                  |
-            FastAPI Backend
-                  |
-      ---------------------------
-      |          |          |
-  DeepSeek     Kimi     Doubao
-                  |
-                Qwen
-```
-
----
-
-# 🚀 Discussion Flow
-
-```
-User Topic
-
-      ↓
-
-AI Participant 1
-
-      ↓
-
-AI Participant 2
-
-      ↓
-
-AI Participant 3
-
-      ↓
-
-Moderator Summary
-```
-
-每个 AI 根据之前参与者的观点继续讨论，而不是独立回答。
-
----
-
-# 🛠️ Tech Stack
-
-## Frontend
-
-- Vue 3
-- Vite
-- JavaScript
-- CSS
-
-## Backend
-
-- Python
-- FastAPI
-- Pydantic
-- OpenAI-compatible API interface
-
-## Deployment
-
-- Ubuntu Server
-- Nginx
-- Systemd
-
----
-
-# 📂 Project Structure
-
-```
+```text
 AI-Roundtable
-│
 ├── backend
-│   │
 │   ├── app
-│   │   ├── providers
+│   │   ├── api
+│   │   ├── auth
+│   │   ├── core
+│   │   ├── database
+│   │   ├── memory
+│   │   ├── models
 │   │   ├── orchestrator
+│   │   ├── personas
+│   │   ├── providers
 │   │   ├── services
-│   │   └── api
-│   │
+│   │   └── simulation
+│   ├── tests
 │   ├── main.py
 │   └── requirements.txt
 │
-│
 └── frontend
-    │
     ├── src
+    │   ├── assets
     │   ├── components
-    │   └── App.vue
-    │
+    │   ├── utils
+    │   └── views
+    ├── tests
     ├── package.json
     └── vite.config.js
 ```
 
 ---
 
-# 💻 Local Development
+## Local Development / 本地开发
 
-## Backend
-
-Create virtual environment:
+### Backend / 后端
 
 ```bash
-python -m venv .venv
-```
-
-Activate environment:
-
-Linux:
-
-```bash
-source .venv/bin/activate
-```
-
-Windows:
-
-```powershell
-.venv\Scripts\activate
-```
-
-Install dependencies:
-
-```bash
+cd backend
 pip install -r requirements.txt
+uvicorn main:app --reload
 ```
 
-Create `.env` file:
+Default backend URL:
 
-```env
-DEEPSEEK_API_KEY=your_key
-MOONSHOT_API_KEY=your_key
-DOUBAO_API_KEY=your_key
-QWEN_API_KEY=your_key
-```
-
-Run backend:
-
-```bash
-python -m fastapi dev main.py
-```
-
-API:
-
-```
+```text
 http://127.0.0.1:8000
 ```
 
-Swagger:
+API docs:
 
-```
+```text
 http://127.0.0.1:8000/docs
+```
+
+### Frontend / 前端
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Default frontend URL:
+
+```text
+http://127.0.0.1:5173
 ```
 
 ---
 
-## Frontend
+## Environment Variables / 环境变量
 
-Install dependencies:
+Create `backend/.env` based on:
 
-```bash
-npm install
+```text
+backend/.env.example
 ```
 
-Development:
+请参考以下文件创建 `backend/.env`：
 
-```bash
-npm run dev
+```text
+backend/.env.example
 ```
 
-Production build:
+Do not put real API keys in `README.md`.  
+不要在 `README.md` 中填写真实 API Key。
+
+Important production variables:
+
+- `JWT_SECRET_KEY`
+- `API_KEY_ENCRYPTION_SECRET`
+- Provider keys such as `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`
+- Provider model/base URL overrides when needed
+
+重要生产环境变量：
+
+- `JWT_SECRET_KEY`
+- `API_KEY_ENCRYPTION_SECRET`
+- 各 Provider API Key，例如 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`
+- 如有需要，可覆盖 Provider 的 model/base URL
+
+---
+
+## Testing / 测试
+
+### Backend / 后端
 
 ```bash
+cd backend
+python -m unittest discover -s tests
+```
+
+### Frontend / 前端
+
+```bash
+cd frontend
+npm test
 npm run build
 ```
 
 ---
 
-# 🔒 Security Notice
+## Deployment Notes / 部署说明
 
-API keys are stored using environment variables.
+For production deployment:
 
-Never commit:
+- Configure `backend/.env`
+- Set a strong `JWT_SECRET_KEY`
+- Set a stable `API_KEY_ENCRYPTION_SECRET`
+- Build `frontend/dist`
+- Serve frontend static files with Nginx or another web server
+- Reverse proxy `/api` to the FastAPI backend
+- Keep database files outside source control
 
-```
-.env
-.venv
-node_modules
-dist
-```
+生产部署需要：
 
-Do not expose API keys in public repositories.
-
----
-
-# 🗺️ Roadmap
-
-## Completed
-
-- [x] Multi-model AI discussion
-- [x] Multiple AI providers
-- [x] Persona system
-- [x] Meeting / Debate / Brainstorm modes
-- [x] Sequential AI discussion flow
-- [x] FastAPI backend
-- [x] Vue frontend
-- [x] Public server deployment
-
-## Future Plans
-
-- [ ] Token-level streaming responses
-- [ ] Better long-term memory system
-- [ ] Database-based conversation storage
-- [ ] User accounts
-- [ ] More AI providers
-- [ ] Advanced moderator system
-- [ ] Parallel AI generation optimization
+- 配置 `backend/.env`
+- 设置强随机 `JWT_SECRET_KEY`
+- 设置稳定的 `API_KEY_ENCRYPTION_SECRET`
+- 构建 `frontend/dist`
+- 使用 Nginx 或其他 Web Server 托管前端静态文件
+- 将 `/api` 反向代理到 FastAPI 后端
+- 数据库文件不要提交到代码仓库
 
 ---
 
-# 🤝 Contribution
+## Security / 安全说明
 
-Suggestions and improvements are welcome.
+- API keys are encrypted before storage.  
+  API Key 会加密保存。
 
-Feel free to open an issue or submit a pull request.
+- `.env` and `.env.*` files must not be committed.  
+  `.env` 和 `.env.*` 不应提交。
+
+- User API keys take priority over server fallback keys.  
+  用户 API Key 优先于服务器 fallback key。
+
+- Do not commit database files.  
+  不要提交数据库文件。
+
+- Do not log or expose full API keys.  
+  不要在日志或页面中暴露完整 API Key。
 
 ---
 
-# 📜 License
+## License / 许可证
 
 MIT License
