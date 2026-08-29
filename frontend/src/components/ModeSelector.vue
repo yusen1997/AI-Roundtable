@@ -1,4 +1,5 @@
 <script setup>
+import { useI18n } from "vue-i18n";
 import ModelIcon from "./ModelIcon.vue";
 
 defineProps({
@@ -6,53 +7,54 @@ defineProps({
   loadingModels: { type: Boolean, default: false },
 });
 defineEmits(["select-structured", "select-open", "select-simulation"]);
+const { t } = useI18n();
 </script>
 
 <template>
   <main class="mode-page">
     <section class="mode-shell">
       <header class="mode-header">
-        <span class="eyebrow">MULTI-AI EXPERIENCES</span>
-        <h1>AI Roundtable<br /><span>AI圆桌</span></h1>
-        <p>Create different AI interaction experiences.<br />创建不同的AI互动体验。</p>
+        <span class="eyebrow">{{ t("mode.eyebrow") }}</span>
+        <h1>{{ t("common.appName") }}</h1>
+        <p>{{ t("mode.subtitle") }}</p>
       </header>
 
       <div class="mode-grid">
         <article class="mode-card featured">
           <span class="card-index">01</span>
           <div>
-            <h2>Structured Discussion<br /><span>结构化讨论</span></h2>
-            <p>Multiple AI agents discuss a topic with a predefined flow.<br />多个AI按照流程围绕主题讨论。</p>
+            <h2>{{ t("mode.structured") }}</h2>
+            <p>{{ t("mode.structuredDescription") }}</p>
           </div>
           <div class="action-list">
-            <button type="button" @click="$emit('select-structured', 'meeting')">Meeting<br /><span>会议模式</span></button>
-            <button type="button" @click="$emit('select-structured', 'debate')">Debate<br /><span>辩论模式</span></button>
-            <button type="button" @click="$emit('select-structured', 'brainstorm')">Brainstorm<br /><span>头脑风暴</span></button>
+            <button type="button" @click="$emit('select-structured', 'meeting')">{{ t("mode.meeting") }}</button>
+            <button type="button" @click="$emit('select-structured', 'debate')">{{ t("mode.debate") }}</button>
+            <button type="button" @click="$emit('select-structured', 'brainstorm')">{{ t("mode.brainstorm") }}</button>
           </div>
         </article>
 
         <article class="mode-card">
           <span class="card-index">02</span>
           <div>
-            <h2>Open Conversation<br /><span>自由交流</span></h2>
-            <p>Chat with multiple AI agents like a group chat.<br />像微信群一样和多个AI长期交流。</p>
+            <h2>{{ t("mode.openConversation") }}</h2>
+            <p>{{ t("mode.openDescription") }}</p>
           </div>
-          <button class="single-action" type="button" @click="$emit('select-open')">Start Chat<br /><span>开始聊天</span></button>
+          <button class="single-action" type="button" @click="$emit('select-open')">{{ t("mode.startChat") }}</button>
         </article>
 
         <article class="mode-card muted">
           <span class="card-index">03</span>
           <div>
-            <h2>Simulation<br /><span>模拟模式</span></h2>
-            <p>Role-playing and AI simulations.<br />角色扮演和AI模拟。</p>
+            <h2>{{ t("mode.simulation") }}</h2>
+            <p>{{ t("mode.simulationDescription") }}</p>
           </div>
-          <button class="single-action" type="button" @click="$emit('select-simulation')">Open<br /><span>打开</span></button>
+          <button class="single-action" type="button" @click="$emit('select-simulation')">{{ t("common.open") }}</button>
         </article>
       </div>
 
       <section class="model-manager">
-        <div><span class="eyebrow">MODEL MANAGER</span><h2>Available Models<br /><span>可用模型</span></h2></div>
-        <p v-if="loadingModels">Loading models... / 正在加载模型……</p>
+        <div><span class="eyebrow">{{ t("mode.modelManager") }}</span><h2>{{ t("mode.availableModels") }}</h2></div>
+        <p v-if="loadingModels">{{ t("mode.loadingModels") }}</p>
         <div v-else class="model-manager-list">
           <article v-for="model in models" :key="model.id">
             <div class="model-title">
@@ -60,7 +62,7 @@ defineEmits(["select-structured", "select-open", "select-simulation"]);
               <strong>{{ model.name }}</strong>
             </div>
             <span>{{ model.provider }}</span>
-            <small :class="{ enabled: model.enabled }">{{ model.enabled ? 'Enabled / 已启用' : 'Disabled / 已禁用' }}</small>
+            <small :class="{ enabled: model.enabled }">{{ model.enabled ? t("common.enabled") : t("common.disabled") }}</small>
           </article>
         </div>
       </section>

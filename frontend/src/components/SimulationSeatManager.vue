@@ -1,5 +1,6 @@
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
 import ModelIcon from "./ModelIcon.vue";
 
 const props = defineProps({
@@ -15,25 +16,26 @@ const props = defineProps({
 });
 
 const emit = defineEmits(["update:modelValue"]);
+const { t } = useI18n();
 
 const PERSONAS = [
-  { id: "analyst", label: "Analyst / 分析师" },
-  { id: "debater", label: "Debater / 辩论者" },
-  { id: "creative", label: "Creative / 创意者" },
-  { id: "teacher", label: "Teacher / 教授" },
-  { id: "researcher", label: "Researcher / 研究员" },
-  { id: "strategist", label: "Strategist / 战略家" },
-  { id: "moderator", label: "Moderator / 主持人" },
+  { id: "analyst", key: "participant.analyst" },
+  { id: "debater", key: "participant.debater" },
+  { id: "creative", key: "participant.creativePersona" },
+  { id: "teacher", key: "participant.teacher" },
+  { id: "researcher", key: "participant.researcher" },
+  { id: "strategist", key: "participant.strategist" },
+  { id: "moderator", key: "participant.moderator" },
 ];
 
 const RANDOM_PERSONAS = ["analyst", "debater", "creative", "teacher", "researcher", "strategist"];
 const DEFAULT_ROLES = [
-  { id: "hidden", label: "Hidden / 隐藏" },
-  { id: "werewolf", label: "Werewolf / 狼人" },
-  { id: "seer", label: "Seer / 预言家" },
-  { id: "witch", label: "Witch / 女巫" },
-  { id: "hunter", label: "Hunter / 猎人" },
-  { id: "villager", label: "Villager / 村民" },
+  { id: "hidden", labelKey: "werewolf.hidden" },
+  { id: "werewolf", labelKey: "werewolf.werewolf" },
+  { id: "seer", labelKey: "werewolf.seer" },
+  { id: "witch", labelKey: "werewolf.witch" },
+  { id: "hunter", labelKey: "werewolf.hunter" },
+  { id: "villager", labelKey: "werewolf.villager" },
 ];
 
 let nextSeatId = 1;
@@ -63,19 +65,38 @@ const seats = ref(
     : makeSeats(props.initialCount),
 );
 nextSeatId = seats.value.length + 1;
+const isRandomizing = ref(false);
+let syncingFromParent = false;
+let emittingToParent = false;
 
-const roleOptions = computed(() => props.roles.length ? props.roles : DEFAULT_ROLES);
+const roleOptions = computed(() => (props.roles.length ? props.roles : DEFAULT_ROLES).map((role) => ({
+  ...role,
+  label: role.label || t(role.labelKey),
+})));
 const orderedSeats = computed(() =>
   [...seats.value].sort((first, second) => first.seatNumber - second.seatNumber),
 );
 
+function seatsSignature(value) {
+  return JSON.stringify(normalizeSeats(asArray(value)));
+}
+
+function asArray(value) {
+  return Array.isArray(value) ? value : [];
+}
+
 watch(
   () => props.modelValue,
   (nextValue) => {
-    if (nextValue.length) {
-      seats.value = normalizeSeats(nextValue);
-      nextSeatId = seats.value.length + 1;
-    }
+    if (emittingToParent || !Array.isArray(nextValue) || !nextValue.length) return;
+    const normalized = normalizeSeats(nextValue);
+    if (seatsSignature(normalized) === seatsSignature(seats.value)) return;
+    syncingFromParent = true;
+    seats.value = normalized;
+    nextSeatId = seats.value.length + 1;
+    nextTick(() => {
+      syncingFromParent = false;
+    });
   },
   { deep: true },
 );
@@ -89,12 +110,21 @@ watch(
 
 watch(
   seats,
-  (nextValue) => emit("update:modelValue", normalizeSeats(nextValue)),
-  { deep: true },
+  (nextValue) => {
+    if (syncingFromParent) return;
+    const normalized = normalizeSeats(nextValue);
+    if (seatsSignature(normalized) === seatsSignature(props.modelValue)) return;
+    emittingToParent = true;
+    emit("update:modelValue", normalized);
+    nextTick(() => {
+      emittingToParent = false;
+    });
+  },
+  { deep: true, immediate: true },
 );
 
 function modelName(modelId) {
-  return props.models.find((model) => model.id === modelId)?.name || "Empty / 空";
+  return props.models.find((model) => model.id === modelId)?.name || t("simulation.empty");
 }
 
 function modelById(modelId) {
@@ -136,7 +166,7 @@ function randomizeRoles() {
   );
   if (!pool.length) return;
   if (pool.length !== seats.value.length) {
-    window.alert("Role count does not match seat count.\n身份数量与席位数量不匹配。");
+    window.alert(t("simulation.roleCountMismatch"));
     return;
   }
   const rolePool = shuffled(pool);
@@ -181,29 +211,41 @@ function randomizeAll() {
   randomizePersonas();
   shuffleSeats();
 }
+
+function runRandomize(action) {
+  if (isRandomizing.value) return;
+  isRandomizing.value = true;
+  try {
+    action();
+  } finally {
+    nextTick(() => {
+      isRandomizing.value = false;
+    });
+  }
+}
 </script>
 
 <template>
   <section class="seat-manager">
     <div class="seat-header">
       <div>
-        <h2>Seat Management<br /><span>席位管理</span></h2>
-        <p>Assign AI models, personas, and optional roles for simulations.<br />为模拟分配 AI 模型、角色模板和可选身份。</p>
+        <h2>{{ t("simulation.seatManagement") }}</h2>
+        <p>{{ t("simulation.seatManagementDescription") }}</p>
       </div>
       <div class="seat-actions">
-        <button v-if="enableRandomize" type="button" class="primary-random" @click="randomizeAll">Randomize All / 随机全部</button>
-        <button v-if="enableRandomize && showRoles" type="button" @click="randomizeRoles">Randomize Roles / 随机身份</button>
-        <button v-if="enableRandomize" type="button" @click="randomizeModels">Randomize Models / 随机模型</button>
-        <button v-if="enableRandomize" type="button" @click="randomizePersonas">Randomize Personas / 随机Persona</button>
-        <button v-if="enableRandomize" type="button" @click="shuffleSeats">Shuffle Seats / 打乱席位</button>
-        <button v-if="allowAdd" type="button" @click="addSeat">Add Seat / 添加席位</button>
+        <button v-if="enableRandomize" type="button" class="primary-random" :disabled="isRandomizing" @click="runRandomize(randomizeAll)">{{ t("simulation.randomizeAll") }}</button>
+        <button v-if="enableRandomize && showRoles" type="button" :disabled="isRandomizing" @click="runRandomize(randomizeRoles)">{{ t("simulation.randomizeRoles") }}</button>
+        <button v-if="enableRandomize" type="button" :disabled="isRandomizing" @click="runRandomize(randomizeModels)">{{ t("simulation.randomizeModels") }}</button>
+        <button v-if="enableRandomize" type="button" :disabled="isRandomizing" @click="runRandomize(randomizePersonas)">{{ t("simulation.randomizePersonas") }}</button>
+        <button v-if="enableRandomize" type="button" :disabled="isRandomizing" @click="runRandomize(shuffleSeats)">{{ t("simulation.shuffleSeats") }}</button>
+        <button v-if="allowAdd" type="button" :disabled="isRandomizing" @click="addSeat">{{ t("simulation.addSeat") }}</button>
       </div>
     </div>
 
     <div class="seat-list">
       <article v-for="seat in orderedSeats" :key="seat.id" class="seat-card">
         <header>
-          <strong>Seat {{ seat.seatNumber }}</strong>
+          <strong>{{ t("simulation.seat", { number: seat.seatNumber }) }}</strong>
           <span class="seat-model">
             <ModelIcon
               v-if="seat.modelId"
@@ -216,26 +258,26 @@ function randomizeAll() {
         </header>
 
         <label>
-          AI Model / AI模型
+          {{ t("simulation.aiModel") }}
           <select v-model="seat.modelId">
-            <option value="">Empty / 空</option>
+            <option value="">{{ t("simulation.empty") }}</option>
             <option v-for="model in models" :key="model.id" :value="model.id">
-              {{ model.name }}{{ model.is_custom ? " [Custom]" : "" }}
+              {{ model.name }}{{ model.is_custom ? ` [${t("common.custom")}]` : "" }}
             </option>
           </select>
         </label>
 
         <label>
-          Persona / 角色模板
+          {{ t("simulation.persona") }}
           <select v-model="seat.personaId">
             <option v-for="persona in PERSONAS" :key="persona.id" :value="persona.id">
-              {{ persona.label }}
+              {{ t(persona.key) }}
             </option>
           </select>
         </label>
 
         <label v-if="showRoles">
-          Role / 身份
+          {{ t("simulation.role") }}
           <select v-model="seat.roleId">
             <option v-for="role in roleOptions" :key="role.id" :value="role.id">
               {{ role.label }}
@@ -244,7 +286,7 @@ function randomizeAll() {
         </label>
 
         <label>
-          Player Type / 玩家类型
+          {{ t("simulation.playerType") }}
           <select v-model="seat.playerType">
             <option value="AI">AI</option>
             <option value="HUMAN">HUMAN</option>
@@ -257,7 +299,7 @@ function randomizeAll() {
           :disabled="seats.length <= minSeats"
           @click="removeSeat(seat.id)"
         >
-          Remove / 移除
+          {{ t("simulation.remove") }}
         </button>
       </article>
     </div>

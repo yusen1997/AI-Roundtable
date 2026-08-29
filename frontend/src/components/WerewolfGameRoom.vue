@@ -1,19 +1,22 @@
 <script setup>
 import { computed, nextTick, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
 import ModelIcon from "./ModelIcon.vue";
-import { activeThinkingSeatNumbers } from "../utils/werewolfThinking.js";
+import { activeThinkingSeatNumbersForChannel } from "../utils/werewolfThinking.js";
+import { safeText } from "../utils/i18nSafe.js";
 
 const SOFT_PHASES = [
-  { value: "night", label: "Night / 夜晚" },
-  { value: "wolf_discussion", label: "Wolf Discussion / 狼人讨论" },
-  { value: "seer", label: "Seer / 预言家" },
-  { value: "witch", label: "Witch / 女巫" },
-  { value: "hunter", label: "Hunter / 猎人" },
-  { value: "day", label: "Day / 白天" },
-  { value: "discussion", label: "Discussion / 发言" },
-  { value: "voting", label: "Voting / 投票" },
-  { value: "last_word", label: "Last Word / 遗言" },
-  { value: "custom", label: "Custom / 自定义" },
+  { value: "night", labelKey: "werewolf.night" },
+  { value: "wolf_discussion", labelKey: "werewolf.wolfDiscussion" },
+  { value: "seer", labelKey: "werewolf.seer" },
+  { value: "witch", labelKey: "werewolf.witch" },
+  { value: "guard", labelKey: "werewolf.guard" },
+  { value: "hunter", labelKey: "werewolf.hunter" },
+  { value: "day", labelKey: "werewolf.day" },
+  { value: "discussion", labelKey: "werewolf.discussion" },
+  { value: "voting", labelKey: "werewolf.voting" },
+  { value: "last_word", labelKey: "werewolf.lastWord" },
+  { value: "custom", labelKey: "werewolf.custom" },
 ];
 
 const PUBLIC_TYPES = new Set([
@@ -53,6 +56,7 @@ const emit = defineEmits([
   "close-private-chat",
   "generate-public-speech",
   "queue-next",
+  "queue-start",
   "queue-skip",
   "queue-stop",
   "set-soft-phase",
@@ -64,8 +68,13 @@ const emit = defineEmits([
   "record-wolf-kill",
   "record-seer-check",
   "record-witch-action",
+  "record-guard-protect",
+  "grant-sheriff-badge",
+  "destroy-sheriff-badge",
   "confirm-game-end",
 ]);
+
+const { t } = useI18n();
 
 const activeChannel = ref("public");
 const messageDraft = ref("");
@@ -79,19 +88,28 @@ const seerTarget = ref(1);
 const witchActor = ref(1);
 const witchTarget = ref(1);
 const witchAction = ref("save");
+const guardActor = ref(1);
+const guardTarget = ref(1);
 const voteVoters = ref([]);
+const queueStartSeat = ref(1);
+const queueDirection = ref("clockwise");
 const showAdvancedTools = ref(false);
 const inspectorSeat = ref(1);
 const messagesRef = ref(null);
 const shouldStickToBottom = ref(true);
 const showNewMessages = ref(false);
 
+function asArray(value) {
+  return Array.isArray(value) ? value : [];
+}
+
 const v5 = computed(() => props.state?.conversation_v5 || props.godView?.conversation_v5 || {});
 const queue = computed(() => v5.value.temporary_queue || {});
 const seats = computed(() => {
-  const list = props.godView?.seats?.length
-    ? props.godView.seats
-    : (props.state?.alive_players || []).map((seatNumber) => ({
+  const godSeats = asArray(props.godView?.seats);
+  const list = godSeats.length
+    ? godSeats
+    : asArray(props.state?.alive_players).map((seatNumber) => ({
         seat_number: seatNumber,
         ai_model: "AI",
         provider: "ai",
@@ -101,16 +119,28 @@ const seats = computed(() => {
   return [...list].sort((a, b) => a.seat_number - b.seat_number);
 });
 const aliveSeats = computed(() => seats.value.filter((seat) => seatStatus(seat.seat_number) !== "dead"));
-const aliveCount = computed(() => props.state?.alive_players?.length || aliveSeats.value.length);
+const aliveCount = computed(() => asArray(props.state?.alive_players).length || aliveSeats.value.length);
 const totalPlayers = computed(() => {
-  const alive = props.state?.alive_players?.length || 0;
-  const dead = props.state?.dead_players?.length || 0;
+  const alive = asArray(props.state?.alive_players).length;
+  const dead = asArray(props.state?.dead_players).length;
   return Math.max(alive + dead, seats.value.length);
 });
 const currentSoftPhase = computed(() => v5.value.soft_phase || "night");
-const thinkingSeatNumbers = computed(() => activeThinkingSeatNumbers(props.events, props.thinkingSeats));
+const activeBackendChannelId = computed(() => {
+  if (activeChannel.value === "public") return "public";
+  if (activeChannel.value === "wolf") return "wolves";
+  if (activeChannel.value === "private") return props.privateChat?.channel_id || props.privateChat?.chat_type || `private:seat${selectedPrivateSeat.value}`;
+  return activeChannel.value;
+});
+const thinkingSeatNumbers = computed(() => (
+  activeThinkingSeatNumbersForChannel(
+    asArray(props.events),
+    activeChannel.value === "public" ? asArray(props.thinkingSeats) : [],
+    activeBackendChannelId.value,
+  )
+));
 const publicMessages = computed(() => (
-  (props.conversation || [])
+  asArray(props.conversation)
     .filter((message) => PUBLIC_TYPES.has(message.message_type))
     .map((message) => ({
       ...message,
@@ -118,26 +148,39 @@ const publicMessages = computed(() => (
     }))
 ));
 const generationFailureMessages = computed(() => (
-  (props.events || [])
+  asArray(props.events)
     .filter((event) => event.event_type === "AI_GENERATION_FAILED")
+    .filter((event) => event.payload?.channel_id === "public")
+    .filter((event) => event.payload?.technical_only !== true)
     .map((event, index) => ({
       display_id: `generation-failed-${event.timestamp || index}-${event.payload?.seat_number || "unknown"}`,
       message_type: "GENERATION_FAILED",
-      speaker: "System / 系统",
+      speaker: t("common.system"),
       seat_number: event.payload?.seat_number,
-      content: event.payload?.message || "AI generation failed. / AI发言失败。",
+      content: safeText(event.payload?.message) || t("werewolf.aiGenerationFailed"),
       timestamp: event.timestamp,
     }))
 ));
 const visibleMessages = computed(() => {
   if (activeChannel.value !== "public") {
-    return (props.privateChat?.messages || []).map((message) => ({
+    const messages = asArray(props.privateChat?.messages).map((message) => ({
       ...message,
       display_id: message.id,
-      message_type: "PRIVATE",
+      message_type: message.local_auto_status === "thinking" ? "THINKING" : "PRIVATE",
       seat_number: message.speaker_seat,
       timestamp: message.created_at,
     }));
+    for (const seatNumber of thinkingSeatNumbers.value) {
+      if (messages.some((message) => message.message_type === "THINKING" && message.seat_number === seatNumber)) continue;
+      messages.push({
+        display_id: `thinking-${activeBackendChannelId.value}-${seatNumber}`,
+        message_type: "THINKING",
+        speaker: `Seat ${seatNumber}`,
+        seat_number: seatNumber,
+        content: t("common.thinking"),
+      });
+    }
+    return messages;
   }
   const messages = [...publicMessages.value, ...generationFailureMessages.value]
     .sort((a, b) => messageTime(a) - messageTime(b));
@@ -147,18 +190,47 @@ const visibleMessages = computed(() => {
       message_type: "THINKING",
       speaker: `Seat ${seatNumber}`,
       seat_number: seatNumber,
-      content: "Thinking...\n正在思考……",
+      content: t("common.thinking"),
     });
   }
   return messages;
 });
 const channels = computed(() => [
-  { id: "public", label: "Public Hall / 公共大厅", hint: "Everyone sees this / 所有人可见" },
-  { id: "wolf", label: "Wolf Chat / 狼队群聊", hint: "God + wolves / 上帝与狼人" },
-  { id: "seer", label: "Seer / 预言家", hint: "Private / 私聊" },
-  { id: "witch", label: "Witch / 女巫", hint: "Private / 私聊" },
-  { id: "private", label: "Private Chat / 私聊", hint: "God ↔ selected seat / 上帝与指定玩家" },
+  { id: "public", label: t("werewolf.publicHall"), hint: t("werewolf.everyoneSees") },
+  { id: "wolf", label: t("werewolf.wolfChat"), hint: t("werewolf.godAndWolves") },
+  { id: "seer", label: t("werewolf.seer"), hint: t("werewolf.private") },
+  { id: "witch", label: t("werewolf.witch"), hint: t("werewolf.private") },
+  { id: "guard", label: t("werewolf.guard"), hint: t("werewolf.private") },
+  { id: "private", label: t("werewolf.privateChat"), hint: t("werewolf.godAndSeat") },
 ]);
+const channelMembers = computed(() => {
+  if (activeChannel.value === "public") {
+    return ["God", ...seats.value.map((seat) => `Seat ${seat.seat_number}`)];
+  }
+  const participants = asArray(props.privateChat?.participants).length
+    ? asArray(props.privateChat.participants)
+    : [];
+  return ["God", ...participants.map((seat) => `Seat ${seat}`)];
+});
+const voteCounts = computed(() => (
+  v5.value?.vote_counts && typeof v5.value.vote_counts === "object" && !Array.isArray(v5.value.vote_counts)
+    ? v5.value.vote_counts
+    : {}
+));
+const sheriff = computed(() => props.state?.sheriff || props.godView?.sheriff || {});
+const sheriffSeat = computed(() => Number(sheriff.value?.sheriff_seat || 0));
+const badgeDestroyed = computed(() => Boolean(sheriff.value?.badge_destroyed));
+const technicalGenerationFailures = computed(() => (
+  asArray(props.events)
+    .filter((event) => event.event_type === "AI_GENERATION_FAILED")
+    .filter((event) => event.payload?.technical_only === true)
+    .slice(-3)
+));
+const contextInspectorSources = computed(() => (
+  props.contextInspector?.visible_sources && typeof props.contextInspector.visible_sources === "object"
+    ? props.contextInspector.visible_sources
+    : {}
+));
 
 watch(
   () => visibleMessages.value.length,
@@ -176,6 +248,20 @@ function seatRole(seatNumber) {
   return props.godView?.roles?.[seatNumber] || "hidden";
 }
 
+function roleLabel(roleId) {
+  const key = {
+    hidden: "werewolf.hidden",
+    werewolf: "werewolf.werewolf",
+    wolf: "werewolf.werewolf",
+    seer: "werewolf.seer",
+    witch: "werewolf.witch",
+    guard: "werewolf.guard",
+    hunter: "werewolf.hunter",
+    villager: "werewolf.villager",
+  }[String(roleId || "").toLowerCase()];
+  return key ? t(key) : roleId || t("werewolf.hidden");
+}
+
 function seatModel(seatNumber) {
   const seat = seats.value.find((item) => item.seat_number === seatNumber);
   return formatModelName(seat?.ai_model || seat?.provider || "AI");
@@ -187,9 +273,33 @@ function seatModelId(seatNumber) {
 }
 
 function seatStatus(seatNumber) {
-  if (props.state?.dead_players?.includes(seatNumber)) return "dead";
-  if (props.state?.alive_players?.includes(seatNumber)) return "alive";
+  if (asArray(props.state?.dead_players).includes(seatNumber)) return "dead";
+  if (asArray(props.state?.alive_players).includes(seatNumber)) return "alive";
   return seats.value.find((seat) => seat.seat_number === seatNumber)?.alive === false ? "dead" : "unknown";
+}
+
+function isSheriff(seatNumber) {
+  return !badgeDestroyed.value && sheriffSeat.value === Number(seatNumber);
+}
+
+function sheriffBadgeActionLabel() {
+  if (isSheriff(toolSeat.value)) return t("werewolf.destroyBadge");
+  if (sheriffSeat.value && !badgeDestroyed.value) return t("werewolf.transferBadge");
+  return t("werewolf.giveBadge");
+}
+
+function handleSheriffBadgeAction() {
+  if (isSheriff(toolSeat.value)) {
+    emit("destroy-sheriff-badge");
+    return;
+  }
+  emit("grant-sheriff-badge", { seat: toolSeat.value });
+}
+
+function formatVoteCount(count) {
+  const numeric = Number(count);
+  if (!Number.isFinite(numeric)) return safeText(count);
+  return Number.isInteger(numeric) ? String(numeric) : String(numeric).replace(/\.0$/, "");
 }
 
 function formatModelName(model) {
@@ -205,27 +315,27 @@ function formatModelName(model) {
     glm: "GLM-5",
     minimax: "MiniMax",
   };
-  return names[String(model || "").toLowerCase()] || model || "AI";
+  return names[String(model || "").toLowerCase()] || safeText(model) || "AI";
 }
 
 function channelTitle() {
   if (activeChannel.value === "private") {
-    return `Private Chat · Seat ${selectedPrivateSeat.value} / 私聊 · ${selectedPrivateSeat.value}号`;
+    return t("werewolf.privateChatWithSeat", { seat: selectedPrivateSeat.value });
   }
-  return channels.value.find((channel) => channel.id === activeChannel.value)?.label || "Channel / 频道";
+  return channels.value.find((channel) => channel.id === activeChannel.value)?.label || t("werewolf.channel");
 }
 
 function messageTitle(message) {
   if (message.message_type === "PLAYER_SPEECH" || message.message_type === "THINKING") {
     return `Seat ${message.seat_number} · ${seatModel(message.seat_number)}`;
   }
-  if (message.message_type === "GENERATION_FAILED") return `Seat ${message.seat_number || ""} Failed / 发言失败`;
-  if (message.message_type === "GOD_MESSAGE") return "God / 上帝";
-  if (message.message_type === "PRIVATE") return message.speaker || "Private / 私聊";
-  if (message.message_type === "VOTE_RESULT") return "Vote Count / 投票统计";
-  if (message.message_type === "LAST_WORD") return `Seat ${message.seat_number || ""} Last Word / 遗言`;
-  if (message.message_type === "GAME_RESULT") return "Game Result / 游戏结果";
-  return message.speaker || "System / 系统";
+  if (message.message_type === "GENERATION_FAILED") return t("werewolf.seatFailed", { seat: message.seat_number || "" });
+  if (message.message_type === "GOD_MESSAGE") return t("common.god");
+  if (message.message_type === "PRIVATE") return safeText(message.speaker) || t("werewolf.private");
+  if (message.message_type === "VOTE_RESULT") return t("werewolf.voteCount");
+  if (message.message_type === "LAST_WORD") return t("werewolf.seatLastWord", { seat: message.seat_number || "" });
+  if (message.message_type === "GAME_RESULT") return t("werewolf.gameResult");
+  return safeText(message.speaker) || t("common.system");
 }
 
 function messageTime(message) {
@@ -315,21 +425,21 @@ function scrollMessagesToBottom() {
   <section class="game-room">
     <header class="hero">
       <div>
-        <span class="eyebrow">Conversation Hosted Mode / 对话主持模式</span>
-        <h2>Werewolf Public Hall<br /><span>狼人杀公共大厅</span></h2>
-        <p>God hosts through conversation. Tools only record what has happened.<br />上帝通过聊天主持，工具只记录已经发生的事。</p>
+        <span class="eyebrow">{{ t("werewolf.conversationHostedMode") }}</span>
+        <h2>{{ t("werewolf.publicHallTitle") }}</h2>
+        <p>{{ t("werewolf.publicHallSubtitle") }}</p>
       </div>
       <div class="hero-pills">
-        <span>Alive {{ aliveCount }}/{{ totalPlayers }} · 存活 {{ aliveCount }}/{{ totalPlayers }}</span>
-        <span>{{ v5.soft_phase_label || "Night / 夜晚" }}</span>
-        <span>{{ liveStatus }}</span>
+        <span>{{ t("werewolf.alive") }} {{ aliveCount }}/{{ totalPlayers }}</span>
+        <span>{{ safeText(v5.soft_phase_label) || t("werewolf.night") }}</span>
+        <span>{{ safeText(liveStatus) }}</span>
       </div>
     </header>
 
     <section class="room-grid">
       <aside class="left-panel">
         <section class="panel-block">
-          <h3>Channels / 频道</h3>
+          <h3>{{ t("werewolf.channels") }}</h3>
           <button
             v-for="channel in channels"
             :key="channel.id"
@@ -348,17 +458,17 @@ function scrollMessagesToBottom() {
             >●</i>
           </button>
           <label v-if="activeChannel === 'private'" class="compact-label">
-            Private Seat / 私聊玩家
+            {{ t("werewolf.privateSeat") }}
             <select v-model.number="selectedPrivateSeat" @change="onPrivateSeatChange">
               <option v-for="seat in seats" :key="seat.seat_number" :value="seat.seat_number">
-                Seat {{ seat.seat_number }} · {{ seatModel(seat.seat_number) }}
+                {{ t("werewolf.seatNumber", { seat: seat.seat_number }) }} · {{ seatModel(seat.seat_number) }}
               </option>
             </select>
           </label>
         </section>
 
         <section class="panel-block">
-          <h3>Seats / 玩家</h3>
+          <h3>{{ t("werewolf.seats") }}</h3>
           <article
             v-for="seat in seats"
             :key="seat.seat_number"
@@ -367,9 +477,14 @@ function scrollMessagesToBottom() {
           >
             <ModelIcon :model-id="seatModelId(seat.seat_number)" :name="seatModel(seat.seat_number)" :size="36" />
             <div>
-              <strong>S{{ seat.seat_number }} · {{ seatModel(seat.seat_number) }}</strong>
-              <span>{{ seatStatus(seat.seat_number) === "dead" ? "Dead / 已出局" : "Alive / 存活" }}</span>
-              <small>Role / 身份：{{ seatRole(seat.seat_number) }}</small>
+              <strong>
+                S{{ seat.seat_number }} · {{ seatModel(seat.seat_number) }}
+                <span v-if="isSheriff(seat.seat_number)" class="sheriff-badge" :title="t('werewolf.sheriffBadge')">
+                  {{ t("werewolf.sheriffBadgeShort") }}
+                </span>
+              </strong>
+              <span>{{ seatStatus(seat.seat_number) === "dead" ? t("werewolf.dead") : t("werewolf.alive") }}</span>
+              <small>{{ t("werewolf.role") }}: {{ roleLabel(seatRole(seat.seat_number)) }}</small>
             </div>
             <button type="button" @click="quickMention(seat.seat_number)">@</button>
           </article>
@@ -381,17 +496,17 @@ function scrollMessagesToBottom() {
           <div>
             <h3>{{ channelTitle() }}</h3>
             <p v-if="activeChannel === 'public'">
-              Public knowledge comes from this hall and God announcements only.
-              <br />
-              公开信息只来自公共大厅与上帝公告。
+              {{ t("werewolf.publicInfoNote") }}
             </p>
             <p v-else>
-              Private channel. Hidden content is not shown in Public Hall.
-              <br />
-              私密频道，内容不会泄露到公共大厅。
+              {{ t("werewolf.privateInfoNote") }}
             </p>
+            <small class="channel-members">
+              {{ t("werewolf.channelMembers") }}:
+              {{ channelMembers.join(" · ") }}
+            </small>
           </div>
-          <button type="button" class="ghost small" @click="$emit('refresh-conversation')">Refresh / 刷新</button>
+          <button type="button" class="ghost small" @click="$emit('refresh-conversation')">{{ t("common.refresh") }}</button>
         </header>
 
         <div ref="messagesRef" class="messages" @scroll="onMessagesScroll">
@@ -412,79 +527,108 @@ function scrollMessagesToBottom() {
             </div>
             <div class="message-body">
               <strong>{{ messageTitle(message) }}</strong>
-              <p>{{ message.content }}</p>
+              <p>{{ safeText(message.content) }}</p>
               <span v-if="message.message_type === 'THINKING'" class="spinner" />
             </div>
           </article>
-          <p v-if="!visibleMessages.length" class="empty-chat">
-            No messages yet. God can start with “天黑请闭眼。”
-            <br />
-            暂无消息。上帝可以先说：“天黑请闭眼。”
-          </p>
+          <p v-if="!visibleMessages.length" class="empty-chat">{{ t("werewolf.noMessages") }}</p>
         </div>
 
         <button v-if="showNewMessages" type="button" class="new-messages" @click="scrollMessagesToBottom">
-          New messages / 新消息
+          {{ t("werewolf.newMessages") }}
         </button>
 
         <form class="message-input" @submit.prevent="submitMessage">
           <input
             v-model="messageDraft"
             type="text"
-            :placeholder="activeChannel === 'public' ? 'God message, @Seat4, @all... / 上帝发言、@Seat4、@all...' : 'God private message... / 上帝私聊...'"
+            :placeholder="activeChannel === 'public' ? t('werewolf.godMessagePlaceholder', { at: '@' }) : t('werewolf.godPrivatePlaceholder')"
           />
-          <button type="submit">Send / 发送</button>
+          <button type="submit">{{ t("common.send") }}</button>
         </form>
       </main>
 
       <aside class="god-panel">
         <section class="assistant-card">
-          <span class="eyebrow">God Assistant / 上帝助手</span>
-          <h3>{{ v5.soft_phase_label || "Night / 夜晚" }}</h3>
-          <p>{{ v5.suggested_next_step || "Host freely. The system will only suggest and record." }}</p>
+          <span class="eyebrow">{{ t("werewolf.godAssistant") }}</span>
+          <h3>{{ safeText(v5.soft_phase_label) || t("werewolf.night") }}</h3>
+          <p>{{ safeText(v5.suggested_next_step) || t("werewolf.defaultSuggestedNextStep") }}</p>
         </section>
 
         <section v-if="queue.active" class="assistant-card queue-card">
-          <h3>Temporary Queue / 临时发言队列</h3>
-          <p>Current speaker: Seat {{ queue.current || "-" }}<br />Next: Seat {{ queue.next || "-" }}</p>
+          <h3>{{ t("werewolf.temporaryQueue") }}</h3>
+          <p>
+            {{ t("werewolf.currentSpeaker", { seat: queue.current || "-" }) }}
+            <br />
+            {{ t("werewolf.nextSpeaker", { seat: queue.next || "-" }) }}
+            <br />
+            {{ t("werewolf.queueProgress", { current: (queue.current_index || 0) + 1, total: queue.order?.length || 0 }) }}
+          </p>
           <div class="tool-grid">
-            <button type="button" @click="$emit('queue-next')">Next Speaker / 下一位</button>
-            <button type="button" class="secondary" @click="$emit('queue-skip')">Skip / 跳过</button>
-            <button type="button" class="secondary" @click="$emit('queue-stop')">Stop / 停止</button>
+            <button type="button" @click="$emit('queue-next')">{{ t("werewolf.nextSpeakerButton") }}</button>
+            <button type="button" class="secondary" @click="$emit('queue-skip')">{{ t("werewolf.skip") }}</button>
+            <button type="button" class="secondary" @click="$emit('queue-stop')">{{ t("werewolf.stop") }}</button>
           </div>
         </section>
 
         <section class="assistant-card">
-          <h3>Current Stage / 当前提示阶段</h3>
+          <h3>{{ t("werewolf.autoSpeaking") }}</h3>
+          <label class="compact-label">
+            {{ t("werewolf.startSeat") }}
+            <select v-model.number="queueStartSeat">
+              <option v-for="seat in seats" :key="seat.seat_number" :value="seat.seat_number">
+                {{ t("werewolf.seatNumber", { seat: seat.seat_number }) }}
+              </option>
+            </select>
+          </label>
+          <label class="compact-label">
+            {{ t("werewolf.direction") }}
+            <select v-model="queueDirection">
+              <option value="clockwise">{{ t("werewolf.clockwise") }}</option>
+              <option value="counter_clockwise">{{ t("werewolf.counterClockwise") }}</option>
+            </select>
+          </label>
+          <div class="tool-grid">
+            <button type="button" class="secondary" @click="$emit('queue-start', { startSeat: queueStartSeat, direction: queueDirection })">
+              {{ t("werewolf.startAutoSpeaking") }}
+            </button>
+            <button type="button" class="secondary" @click="$emit('queue-stop')">{{ t("werewolf.stop") }}</button>
+          </div>
+        </section>
+
+        <section class="assistant-card">
+          <h3>{{ t("werewolf.currentStage") }}</h3>
           <select :value="currentSoftPhase" @change="onSoftPhaseChange">
-            <option v-for="phase in SOFT_PHASES" :key="phase.value" :value="phase.value">{{ phase.label }}</option>
+            <option v-for="phase in SOFT_PHASES" :key="phase.value" :value="phase.value">{{ t(phase.labelKey) }}</option>
           </select>
           <div class="inline-row">
-            <input v-model="customStage" type="text" placeholder="Custom stage / 自定义阶段" />
-            <button type="button" class="secondary" @click="applyCustomStage">Set / 设置</button>
+            <input v-model="customStage" type="text" :placeholder="t('werewolf.customStage')" />
+            <button type="button" class="secondary" @click="applyCustomStage">{{ t("werewolf.set") }}</button>
           </div>
         </section>
 
         <section class="assistant-card">
-          <h3>God Tools / 上帝记录工具</h3>
+          <h3>{{ t("werewolf.godTools") }}</h3>
           <label class="compact-label">
-            Selected Seat / 当前玩家
+            {{ t("werewolf.selectedSeat") }}
             <select v-model.number="toolSeat">
               <option v-for="seat in seats" :key="seat.seat_number" :value="seat.seat_number">
-                Seat {{ seat.seat_number }} · {{ seatModel(seat.seat_number) }}
+                {{ t("werewolf.seatNumber", { seat: seat.seat_number }) }} · {{ seatModel(seat.seat_number) }}
               </option>
             </select>
           </label>
           <div class="tool-grid">
-            <button type="button" @click="requestAiReply">Generate Reply / 生成发言</button>
-            <button type="button" class="secondary" @click="$emit('mark-dead', { seat: toolSeat })">Mark Dead / 标记出局</button>
-            <button type="button" class="secondary" @click="$emit('mark-alive', { seat: toolSeat })">Mark Alive / 标记存活</button>
+            <button type="button" class="secondary" @click="requestAiReply">{{ t("werewolf.manualGenerateReply") }}</button>
+            <button type="button" class="secondary" @click="$emit('mark-dead', { seat: toolSeat })">{{ t("werewolf.markDead") }}</button>
+            <button type="button" class="secondary" @click="$emit('mark-alive', { seat: toolSeat })">{{ t("werewolf.markAlive") }}</button>
+            <button type="button" class="secondary" @click="handleSheriffBadgeAction">{{ sheriffBadgeActionLabel() }}</button>
           </div>
+          <p class="debug-hint">{{ t("werewolf.manualGenerateHint") }}</p>
         </section>
 
         <section class="assistant-card">
-          <h3>Voting / 投票</h3>
-          <p>Select voters, or leave empty for all alive players.<br />可选择投票玩家；不选则默认所有存活玩家。</p>
+          <h3>{{ t("werewolf.voting") }}</h3>
+          <p>{{ t("werewolf.votingHint") }}</p>
           <div class="seat-checks">
             <label v-for="seat in aliveSeats" :key="seat.seat_number">
               <input
@@ -492,118 +636,144 @@ function scrollMessagesToBottom() {
                 :checked="voteVoters.includes(seat.seat_number)"
                 @change="toggleVoteVoter(seat.seat_number)"
               />
-              Seat {{ seat.seat_number }}
+              {{ t("werewolf.seatNumber", { seat: seat.seat_number }) }}
             </label>
           </div>
           <div class="tool-grid">
-            <button type="button" class="secondary" @click="$emit('start-v5-vote', { voters: selectedVoteVoters() })">Start Vote / 开始收票</button>
-            <button type="button" class="secondary" @click="$emit('collect-v5-votes', { voters: selectedVoteVoters() })">Start AI Vote / 开始AI投票</button>
+            <button type="button" class="secondary" @click="$emit('start-v5-vote', { voters: selectedVoteVoters() })">{{ t("werewolf.startVote") }}</button>
+            <button type="button" class="secondary" @click="$emit('collect-v5-votes', { voters: selectedVoteVoters() })">{{ t("werewolf.startAiVote") }}</button>
           </div>
         </section>
 
         <section class="assistant-card">
-          <h3>Quick Records / 快速记录</h3>
+          <h3>{{ t("werewolf.quickRecords") }}</h3>
           <label class="compact-label">
-            Wolf Actor / 狼人行动者
+            {{ t("werewolf.wolfActor") }}
             <select v-model.number="wolfKillActor">
-              <option v-for="seat in aliveSeats" :key="seat.seat_number" :value="seat.seat_number">Seat {{ seat.seat_number }}</option>
+              <option v-for="seat in aliveSeats" :key="seat.seat_number" :value="seat.seat_number">{{ t("werewolf.seatNumber", { seat: seat.seat_number }) }}</option>
             </select>
           </label>
           <label class="compact-label">
-            Kill Target / 击杀目标
+            {{ t("werewolf.killTarget") }}
             <select v-model.number="wolfKillTarget">
-              <option v-for="seat in aliveSeats" :key="seat.seat_number" :value="seat.seat_number">Seat {{ seat.seat_number }}</option>
+              <option v-for="seat in aliveSeats" :key="seat.seat_number" :value="seat.seat_number">{{ t("werewolf.seatNumber", { seat: seat.seat_number }) }}</option>
             </select>
           </label>
-          <button type="button" class="secondary" @click="$emit('record-wolf-kill', { actorSeat: wolfKillActor, target: wolfKillTarget })">Record Wolf Kill / 记录狼刀</button>
+          <button type="button" class="secondary" @click="$emit('record-wolf-kill', { actorSeat: wolfKillActor, target: wolfKillTarget })">{{ t("werewolf.recordWolfKill") }}</button>
 
           <details>
-            <summary>Seer / Witch Records · 预言家 / 女巫记录</summary>
+            <summary>{{ t("werewolf.specialRoleRecords") }}</summary>
             <label class="compact-label">
-              Seer Actor / 预言家
+              {{ t("werewolf.seerActor") }}
               <select v-model.number="seerActor">
-                <option v-for="seat in aliveSeats" :key="seat.seat_number" :value="seat.seat_number">Seat {{ seat.seat_number }}</option>
+                <option v-for="seat in aliveSeats" :key="seat.seat_number" :value="seat.seat_number">{{ t("werewolf.seatNumber", { seat: seat.seat_number }) }}</option>
               </select>
             </label>
             <label class="compact-label">
-              Check Target / 查验目标
+              {{ t("werewolf.checkTarget") }}
               <select v-model.number="seerTarget">
-                <option v-for="seat in seats" :key="seat.seat_number" :value="seat.seat_number">Seat {{ seat.seat_number }}</option>
+                <option v-for="seat in seats" :key="seat.seat_number" :value="seat.seat_number">{{ t("werewolf.seatNumber", { seat: seat.seat_number }) }}</option>
               </select>
             </label>
-            <button type="button" class="secondary" @click="$emit('record-seer-check', { actorSeat: seerActor, target: seerTarget })">Record Seer Check / 记录查验</button>
+            <button type="button" class="secondary" @click="$emit('record-seer-check', { actorSeat: seerActor, target: seerTarget })">{{ t("werewolf.recordSeerCheck") }}</button>
 
             <label class="compact-label">
-              Witch Actor / 女巫
+              {{ t("werewolf.witchActor") }}
               <select v-model.number="witchActor">
-                <option v-for="seat in aliveSeats" :key="seat.seat_number" :value="seat.seat_number">Seat {{ seat.seat_number }}</option>
+                <option v-for="seat in aliveSeats" :key="seat.seat_number" :value="seat.seat_number">{{ t("werewolf.seatNumber", { seat: seat.seat_number }) }}</option>
               </select>
             </label>
             <label class="compact-label">
-              Witch Target / 女巫目标
+              {{ t("werewolf.witchTarget") }}
               <select v-model.number="witchTarget">
-                <option v-for="seat in seats" :key="seat.seat_number" :value="seat.seat_number">Seat {{ seat.seat_number }}</option>
+                <option v-for="seat in seats" :key="seat.seat_number" :value="seat.seat_number">{{ t("werewolf.seatNumber", { seat: seat.seat_number }) }}</option>
               </select>
             </label>
             <div class="inline-row">
               <select v-model="witchAction">
-                <option value="save">Save / 救</option>
-                <option value="poison">Poison / 毒</option>
-                <option value="skip">Skip / 不用药</option>
+                <option value="save">{{ t("werewolf.save") }}</option>
+                <option value="poison">{{ t("werewolf.poison") }}</option>
+                <option value="skip">{{ t("werewolf.skip") }}</option>
               </select>
               <button type="button" class="secondary" @click="$emit('record-witch-action', { actorSeat: witchActor, actionType: witchAction, target: witchTarget })">
-                Record Witch / 记录女巫
+                {{ t("werewolf.recordWitch") }}
               </button>
             </div>
+
+            <label class="compact-label">
+              {{ t("werewolf.guardActor") }}
+              <select v-model.number="guardActor">
+                <option v-for="seat in aliveSeats" :key="seat.seat_number" :value="seat.seat_number">{{ t("werewolf.seatNumber", { seat: seat.seat_number }) }}</option>
+              </select>
+            </label>
+            <label class="compact-label">
+              {{ t("werewolf.protectedPlayer") }}
+              <select v-model.number="guardTarget">
+                <option v-for="seat in aliveSeats" :key="seat.seat_number" :value="seat.seat_number">{{ t("werewolf.seatNumber", { seat: seat.seat_number }) }}</option>
+              </select>
+            </label>
+            <button type="button" class="secondary" @click="$emit('record-guard-protect', { actorSeat: guardActor, target: guardTarget })">
+              {{ t("werewolf.recordGuardProtect") }}
+            </button>
           </details>
         </section>
 
         <section class="assistant-card">
           <button type="button" class="ghost" @click="showAdvancedTools = !showAdvancedTools">
-            Advanced / 高级 {{ showAdvancedTools ? "▲" : "▼" }}
+            {{ t("werewolf.advanced") }} {{ showAdvancedTools ? "▲" : "▼" }}
           </button>
           <div v-if="showAdvancedTools" class="advanced-stack">
             <label class="compact-label">
-              Context Inspector Seat / 上下文检查座位
+              {{ t("werewolf.contextInspectorSeat") }}
               <select v-model.number="inspectorSeat">
-                <option v-for="seat in seats" :key="seat.seat_number" :value="seat.seat_number">Seat {{ seat.seat_number }}</option>
+                <option v-for="seat in seats" :key="seat.seat_number" :value="seat.seat_number">{{ t("werewolf.seatNumber", { seat: seat.seat_number }) }}</option>
               </select>
             </label>
             <button type="button" class="secondary" @click="$emit('load-context-inspector', { seat: inspectorSeat })">
-              Inspect Context / 检查上下文
+              {{ t("werewolf.inspectContext") }}
             </button>
             <div v-if="contextInspector" class="inspector-box">
               <strong>
-                Seat {{ contextInspector.seat_number }} · {{ contextInspector.role }}
+                {{ t("werewolf.seatNumber", { seat: contextInspector?.seat_number || "-" }) }} · {{ roleLabel(contextInspector?.role) }}
                 <br />
-                {{ contextInspector.alive ? "Alive / 存活" : "Dead / 已出局" }}
+                {{ contextInspector?.alive ? t("werewolf.alive") : t("werewolf.dead") }}
               </strong>
-              <p v-for="(source, name) in contextInspector.visible_sources" :key="name">
+              <p v-for="(source, name) in contextInspectorSources" :key="name">
                 {{ name }}:
-                {{ source.visible ? "YES / 可见" : "NO / 不可见" }}
-                · {{ source.count }} message(s)
+                {{ source?.visible ? t("common.yes") : t("common.no") }}
+                · {{ t("werewolf.messageCount", { count: source?.count || 0 }) }}
               </p>
             </div>
           </div>
         </section>
 
         <section class="assistant-card">
-          <h3>Vote Count / 投票统计</h3>
-          <p v-if="Object.keys(v5.vote_counts || {}).length">
-            <span v-for="(count, target) in v5.vote_counts" :key="target">Seat {{ target }}: {{ count }} vote(s)<br /></span>
+          <h3>{{ t("werewolf.voteCount") }}</h3>
+          <small v-if="v5.active_vote_session_id" class="debug-hint">
+            {{ t("werewolf.voteSession") }}: {{ safeText(v5.active_vote_session_id).slice(0, 8) }}
+          </small>
+          <p v-if="Object.keys(voteCounts).length">
+            <span v-for="(count, target) in voteCounts" :key="target">{{ t("werewolf.voteCountLine", { seat: target, count: formatVoteCount(count) }) }}<br /></span>
           </p>
-          <p v-else>No votes recorded yet.<br />暂无投票。</p>
+          <p v-else>{{ t("werewolf.noVotes") }}</p>
+        </section>
+
+        <section v-if="technicalGenerationFailures.length" class="assistant-card warning">
+          <h3>{{ t("werewolf.technicalFailures") }}</h3>
+          <p v-for="event in technicalGenerationFailures" :key="event.payload?.turn_id || event.timestamp">
+            {{ safeText(event.payload?.message) }}
+          </p>
         </section>
 
         <section v-if="v5.possible_winner" class="assistant-card warning">
-          <h3>Possible Game End / 可能已满足胜利条件</h3>
-          <p>System detects possible winner: {{ v5.possible_winner }}.<br />系统检测到可能获胜方：{{ v5.possible_winner }}。</p>
+          <h3>{{ t("werewolf.possibleGameEnd") }}</h3>
+          <p>{{ t("werewolf.possibleWinner", { winner: v5.possible_winner }) }}</p>
           <button type="button" @click="$emit('confirm-game-end', { winningTeam: v5.possible_winner })">
-            Confirm Game End / 确认结束
+            {{ t("werewolf.confirmGameEnd") }}
           </button>
         </section>
 
-        <button type="button" class="ghost" @click="$emit('live')">Live Events / 实时事件</button>
+        <button type="button" class="ghost" @click="$emit('live')">{{ t("werewolf.liveEvents") }}</button>
       </aside>
     </section>
   </section>
@@ -644,11 +814,12 @@ function scrollMessagesToBottom() {
 }
 .channel-button { position: relative; cursor: pointer; }
 .channel-button.active { border-color: #8b5cf6; background: #f7f3ff; }
-.channel-button small, .seat-card span, .seat-card small, .chat-header p, .assistant-card p, label { color: #667085; font-size: 12px; line-height: 1.45; }
+.channel-button small, .seat-card span, .seat-card small, .chat-header p, .chat-header .channel-members, .assistant-card p, label { color: #667085; font-size: 12px; line-height: 1.45; }
 .channel-button i { position: absolute; right: 10px; top: 10px; color: #7c3aed; font-style: normal; }
 .seat-card { grid-template-columns: 38px minmax(0, 1fr) auto; align-items: center; }
 .seat-card.dead { opacity: .56; background: #f4f4f5; }
 .seat-card button { min-height: 30px; padding: 4px 8px; border-radius: 999px; }
+.sheriff-badge { display: inline-flex; margin-left: 5px; padding: 2px 6px; border-radius: 999px; background: #fef3c7; color: #92400e; font-size: 11px; vertical-align: middle; }
 .chat-panel { min-height: 720px; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px; padding: 16px; }
 .chat-header { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
 .messages { display: grid; align-content: start; gap: 12px; max-height: 660px; overflow-y: auto; padding-right: 4px; }
@@ -661,6 +832,8 @@ function scrollMessagesToBottom() {
 .message-avatar { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 999px; background: #edf3ff; color: #1d4ed8; font-weight: 850; }
 .message-body { min-width: 0; }
 .message-body p { margin-top: 6px; color: #344054; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.channel-members { display: block; margin-top: 6px; overflow-wrap: anywhere; }
+.debug-hint { color: #8a94a6; font-size: 11px; }
 .spinner { display: inline-block; width: 16px; height: 16px; margin-top: 8px; border: 2px solid #c7d2fe; border-top-color: #4f46e5; border-radius: 999px; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .empty-chat { padding: 18px; border: 1px dashed #d0d5dd; border-radius: 14px; color: #667085; text-align: center; }

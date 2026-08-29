@@ -16,6 +16,7 @@ class NightResolution:
     wolf_target: int | None = None
     saved_player: int | None = None
     poisoned_player: int | None = None
+    protected_player: int | None = None
 
 
 @dataclass
@@ -48,9 +49,16 @@ class WerewolfRuleResolver:
         poisoned_player = self._latest_target(
             action for action in actions if action.action_type == "poison"
         )
+        protected_player = self._latest_target(
+            action for action in actions if action.action_type == "protect"
+        )
 
         killed_players: list[int] = []
-        if wolf_target is not None and wolf_target != saved_player:
+        if (
+            wolf_target is not None
+            and wolf_target != saved_player
+            and wolf_target != protected_player
+        ):
             killed_players.append(wolf_target)
         if poisoned_player is not None and poisoned_player not in killed_players:
             killed_players.append(poisoned_player)
@@ -60,6 +68,7 @@ class WerewolfRuleResolver:
             wolf_target=wolf_target,
             saved_player=saved_player,
             poisoned_player=poisoned_player,
+            protected_player=protected_player,
         )
 
     def resolve_votes(

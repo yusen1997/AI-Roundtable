@@ -11,6 +11,7 @@ WerewolfActionType = Literal[
     "vote",
     "speak",
     "shoot",
+    "protect",
     "skip",
     "execute",
     "sheriff_signup",

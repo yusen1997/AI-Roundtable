@@ -42,6 +42,14 @@ WEREWOLF_ROLE_DEFINITIONS: dict[str, Role] = {
         abilities=["retaliate"],
         information_visibility="private",
     ),
+    "guard": Role(
+        role_id="guard",
+        name="Guard",
+        team="village",
+        description="A village team member who can protect one alive player at night.",
+        abilities=["protect"],
+        information_visibility="private",
+    ),
 }
 
 

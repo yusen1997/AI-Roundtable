@@ -75,6 +75,7 @@ class WerewolfGameConfig(BaseModel):
     win_rule: WinCondition = "eliminate_wolves"
     has_badge: bool = False
     has_wolf_king: bool = False
+    has_guard: bool = False
     has_witch: bool = True
     has_hunter: bool = True
     night_death_last_word: bool = False
@@ -106,6 +107,7 @@ class WerewolfGameConfig(BaseModel):
         roles.setdefault("seer", 1 if self.player_count >= 6 else 0)
         roles["witch"] = roles.get("witch", 1 if self.has_witch and self.player_count >= 6 else 0)
         roles["hunter"] = roles.get("hunter", 1 if self.has_hunter and self.player_count >= 8 else 0)
+        roles["guard"] = roles.get("guard", 1 if self.has_guard else 0)
 
         assigned_specials = sum(
             count for role_id, count in roles.items() if role_id != "villager"
@@ -119,7 +121,7 @@ class WerewolfGameConfig(BaseModel):
             players_count=self.player_count,
             roles=self.roles,
             sheriff_enabled=self.has_badge,
-            wolf_king_enabled=self.has_wolf_king,
+            wolf_king_enabled=False,
             win_condition=self.win_rule,
             tie_mode=self.tie_mode,
             night_death_last_word=self.night_death_last_word,

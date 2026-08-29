@@ -23,7 +23,7 @@ export function createDefaultDiscussionParticipants() {
   );
 }
 
-export function missingModelSeatLabels(participants) {
+export function missingModelSeatLabels(participants, labels = {}) {
   return participants
     .map((participant, index) => ({
       seatNumber: index + 1,
@@ -33,17 +33,16 @@ export function missingModelSeatLabels(participants) {
     .filter((seat) => !seat.hasModel)
     .map((seat) => (
       seat.isModerator
-        ? `Seat ${seat.seatNumber} (Moderator) has no model.`
-        : `Seat ${seat.seatNumber} has no model.`
+        ? (labels.moderatorSeatMissingModel || "Seat {seat} (Moderator) has no model.").replace("{seat}", seat.seatNumber)
+        : (labels.seatMissingModel || "Seat {seat} has no model.").replace("{seat}", seat.seatNumber)
     ));
 }
 
-export function buildMissingModelMessage(participants) {
-  const missingSeats = missingModelSeatLabels(participants);
+export function buildMissingModelMessage(participants, labels = {}) {
+  const missingSeats = missingModelSeatLabels(participants, labels);
   if (!missingSeats.length) return "";
   return [
-    "Please assign a model to every seat before starting.",
-    "开始讨论前，请为所有席位选择 AI 模型。",
+    labels.assignModelToEverySeat || "Please assign a model to every seat before starting.",
     ...missingSeats,
   ].join("\n");
 }

@@ -1,38 +1,40 @@
 <script setup>
 import { useRouter } from "vue-router";
+import { useI18n } from "vue-i18n";
 
 const router = useRouter();
+const { t } = useI18n();
 </script>
 
 <template>
   <main class="simulation-page">
     <section class="simulation-shell">
-      <nav class="breadcrumb">Home / Simulation<br />首页 / 模拟模式</nav>
+      <nav class="breadcrumb">{{ t("simulation.breadcrumb") }}</nav>
       <header>
-        <span class="eyebrow">SIMULATION</span>
-        <h1>Simulation Modes<br /><span>模拟模式</span></h1>
+        <span class="eyebrow">{{ t("nav.simulation") }}</span>
+        <h1>{{ t("simulation.title") }}</h1>
       </header>
 
       <div class="simulation-grid">
         <article class="simulation-card enabled">
           <span class="card-index">01</span>
-          <h2>Structured Discussion<br /><span>结构化讨论</span></h2>
-          <p>Run the existing guided multi-agent discussion flow.<br />运行现有多AI结构化讨论。</p>
-          <button type="button" @click="router.push('/discussion')">Open / 打开</button>
+          <h2>{{ t("mode.structured") }}</h2>
+          <p>{{ t("simulation.structuredDescription") }}</p>
+          <button type="button" @click="router.push('/discussion')">{{ t("common.open") }}</button>
         </article>
 
         <article class="simulation-card enabled werewolf">
           <span class="card-index">02</span>
-          <h2>Werewolf<br /><span>狼人杀</span></h2>
-          <p>Hidden roles, God hosted flow, AI speech, voting, and night actions.<br />隐藏身份、上帝主持、AI发言、投票和夜晚行动。</p>
-          <button type="button" @click="router.push('/simulation/werewolf')">Open Lobby / 打开大厅</button>
+          <h2>{{ t("simulation.werewolf") }}</h2>
+          <p>{{ t("simulation.werewolfDescription") }}</p>
+          <button type="button" @click="router.push('/simulation/werewolf')">{{ t("simulation.openLobby") }}</button>
         </article>
 
         <article class="simulation-card">
           <span class="card-index">03</span>
-          <h2>Coming Soon: Role Playing<br /><span>即将开放：角色扮演</span></h2>
-          <p>Long-running scenes and agent roles will use the same framework.<br />长期场景和智能体角色会复用同一套框架。</p>
-          <button type="button" disabled>Coming Soon / 即将开放</button>
+          <h2>{{ t("simulation.comingSoonRolePlaying") }}</h2>
+          <p>{{ t("simulation.comingSoonDescription") }}</p>
+          <button type="button" disabled>{{ t("simulation.comingSoon") }}</button>
         </article>
       </div>
     </section>

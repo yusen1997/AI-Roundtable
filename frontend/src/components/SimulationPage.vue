@@ -1,5 +1,6 @@
 <script setup>
 import { ref } from "vue";
+import { useI18n } from "vue-i18n";
 import SimulationSeatManager from "./SimulationSeatManager.vue";
 import WerewolfConsole from "./WerewolfConsole.vue";
 
@@ -9,44 +10,45 @@ defineProps({
 defineEmits(["back", "select-structured"]);
 
 const selectedSimulation = ref("");
+const { t } = useI18n();
 </script>
 
 <template>
   <main class="simulation-page">
     <section class="simulation-shell">
       <button type="button" class="back-button" @click="$emit('back')">
-        Back / 返回
+        {{ t("common.back") }}
       </button>
 
       <header>
-        <span class="eyebrow">SIMULATION</span>
-        <h1>Simulation Modes<br /><span>模拟模式</span></h1>
+        <span class="eyebrow">{{ t("nav.simulation") }}</span>
+        <h1>{{ t("simulation.title") }}</h1>
       </header>
 
       <div class="simulation-grid">
         <article class="simulation-card enabled">
           <span class="card-index">01</span>
-          <h2>Structured Discussion<br /><span>结构化讨论</span></h2>
-          <p>Run the existing guided multi-agent discussion flow.<br />运行现有的多 AI 结构化讨论流程。</p>
+          <h2>{{ t("mode.structured") }}</h2>
+          <p>{{ t("simulation.structuredDescription") }}</p>
           <button type="button" @click="$emit('select-structured', 'meeting')">
-            Open / 打开
+            {{ t("common.open") }}
           </button>
         </article>
 
         <article class="simulation-card enabled werewolf">
           <span class="card-index">02</span>
-          <h2>Werewolf<br /><span>狼人杀</span></h2>
-          <p>Hidden roles, night actions, voting, and event replay powered by the simulation engine.<br />基于模拟引擎的隐藏身份、夜晚行动、投票和事件回放。</p>
+          <h2>{{ t("simulation.werewolf") }}</h2>
+          <p>{{ t("simulation.werewolfDescription") }}</p>
           <button type="button" @click="selectedSimulation = selectedSimulation === 'werewolf' ? '' : 'werewolf'">
-            {{ selectedSimulation === "werewolf" ? "Hide Console / 收起控制台" : "Open Console / 打开控制台" }}
+            {{ selectedSimulation === "werewolf" ? t("common.close") : t("common.open") }}
           </button>
         </article>
 
         <article class="simulation-card">
           <span class="card-index">03</span>
-          <h2>Coming Soon: Role Playing<br /><span>即将开放：角色扮演</span></h2>
-          <p>Long-running scenes and agent roles will use the same generic simulation framework.<br />长期场景和智能体角色会复用同一套通用模拟框架。</p>
-          <button type="button" disabled>Coming Soon / 即将开放</button>
+          <h2>{{ t("simulation.comingSoonRolePlaying") }}</h2>
+          <p>{{ t("simulation.comingSoonDescription") }}</p>
+          <button type="button" disabled>{{ t("simulation.comingSoon") }}</button>
         </article>
       </div>
 

@@ -1,5 +1,38 @@
 # Changelog
 
+## v0.6.0 - 2026-08-29
+
+Release title: Werewolf Conversation Stability & Guard Update
+
+### Werewolf
+
+- Upgraded the conversation-first Werewolf flow with channel-scoped auto responses, public speaking scheduling, per-turn request IDs, and safer provider-failure skipping.
+- Added Guard / 守卫 as a village role with night protection, private-channel support, self-protect, dead-target validation, and no consecutive protection of the same player.
+- Removed Wolf King / 狼王 from the product UI and active game logic while keeping old payload compatibility so legacy requests do not fail.
+- Added God-hosted sheriff badge controls for granting, transferring, and destroying the badge.
+- Applied sheriff voting weight server-side, including 1.5 vote weight for the living sheriff and normal one-voter-one-vote behavior.
+- Improved Werewolf role/channel UI, current action controls, voting display, and event handling.
+
+### UI / i18n
+
+- Added vue-i18n language infrastructure and migrated user-facing UI text away from hardcoded bilingual labels.
+- Fixed vue-i18n linked-format crashes caused by dynamic user, AI, or event messages containing special symbols.
+- Added safer runtime diagnostics for frontend errors so white-screen issues can be traced from the browser.
+- Stabilized Discussion, ChatRoom, Simulation, and Werewolf navigation after the i18n migration.
+
+### Reliability
+
+- Added idempotency handling around Werewolf conversation turns and voting sessions.
+- Improved channel isolation for public, wolf, role, and private Werewolf conversations.
+- Hardened dead-player action eligibility and timeout/provider failure behavior so a failed AI does not block the whole game flow.
+
+### Tests
+
+- Expanded backend Werewolf tests for Guard, sheriff badge controls, weighted voting, private-channel isolation, legacy Wolf King compatibility, channel auto response, and conversation V5 behavior.
+- Expanded frontend tests for Werewolf UI, i18n-safe rendering, thinking-state cleanup, account memory, and route registration.
+
+No production deployment is included in this release. Server deployment remains a separate step.
+
 ## v0.5.0 - 2026-08-18
 
 Release title: AI Roundtable Custom Models & Conversation UX Update

@@ -2,6 +2,7 @@ import uuid
 from collections.abc import Iterable
 
 from app.simulation.games.werewolf.actions import WerewolfAction
+from app.simulation.games.werewolf.channel_membership import ensure_channel_membership
 from app.simulation.games.werewolf.agent import WerewolfAgent, WerewolfAgentInput
 from app.simulation.games.werewolf.memory import WerewolfMemoryStore
 from app.simulation.games.werewolf.phases import PhaseManager
@@ -67,13 +68,14 @@ class WerewolfEngine:
             )
         self.create_seats(players=players)
         self.assign_roles()
+        ensure_channel_membership(self)
         self.memory_store.initialize_for_engine(self)
         self.simulation.status = "running"
         self.record_event("GAME_STARTED", {
             "players_count": self.config.players_count,
             "roles": self.config.roles,
             "sheriff_enabled": self.config.sheriff_enabled,
-            "wolf_king_enabled": self.config.wolf_king_enabled,
+            "guard_enabled": self.config.roles.get("guard", 0) > 0,
         })
         self.start_night()
         return self
@@ -151,6 +153,7 @@ class WerewolfEngine:
     def start_night(self) -> SimulationState:
         self.game_state.day_number += 1
         self.game_state.night_actions = []
+        self.game_state.guard_protected_seat = None
         phase = self.phase_manager.set_phase("wolf_action")
         self._set_phase(phase.phase_id)
         self.record_event("NIGHT_STARTED", {
@@ -165,7 +168,7 @@ class WerewolfEngine:
         self.start_night()
         normalized_actions = [self._coerce_action(action) for action in actions]
 
-        for phase_id in ("wolf_action", "seer_action", "witch_action"):
+        for phase_id in ("wolf_action", "seer_action", "witch_action", "guard_action"):
             phase = self.phase_manager.set_phase(phase_id)
             self._set_phase(phase.phase_id)
             for action in normalized_actions:
@@ -179,6 +182,9 @@ class WerewolfEngine:
         self._set_phase("resolve_night")
         resolution = self.resolver.resolve_night(self.game_state.night_actions)
         self._record_inspection_results(self.game_state.night_actions)
+        self.game_state.guard_protected_seat = resolution.protected_player
+        if resolution.protected_player is not None:
+            self.game_state.guard_last_protected_seat = resolution.protected_player
         self.game_state.last_night_deaths = list(resolution.killed_players)
         for seat_number in resolution.killed_players:
             self._mark_dead(seat_number, reason="night")
@@ -186,6 +192,7 @@ class WerewolfEngine:
             "wolf_target": resolution.wolf_target,
             "saved_player": resolution.saved_player,
             "poisoned_player": resolution.poisoned_player,
+            "protected_player": resolution.protected_player,
             "killed_players": resolution.killed_players,
         })
         self.check_win()
@@ -321,6 +328,17 @@ class WerewolfEngine:
             self._set_phase("witch_action")
             self.record_event("PHASE_CHANGED", {"phase": "witch_action"})
         elif phase == "witch_action":
+            if self._has_guard():
+                self.phase_manager.set_phase("guard_action")
+                self._set_phase("guard_action")
+                self.record_event("PHASE_CHANGED", {"phase": "guard_action"})
+            else:
+                self._resolve_pending_night()
+                self._set_phase("announce_death")
+                self.record_event("DAY_STARTED", {
+                    "round_number": self.game_state.day_number,
+                })
+        elif phase == "guard_action":
             self._resolve_pending_night()
             self._set_phase("announce_death")
             self.record_event("DAY_STARTED", {
@@ -360,6 +378,8 @@ class WerewolfEngine:
 
     def advance_phase(self) -> SimulationState:
         phase = self.phase_manager.advance()
+        if phase.phase_id == "guard_action" and not self._has_guard():
+            phase = self.phase_manager.advance()
         self._set_phase(phase.phase_id)
         if phase.phase_id == "voting":
             self.record_event("VOTE_STARTED", {"round_number": self.game_state.day_number})
@@ -517,7 +537,7 @@ class WerewolfEngine:
         night_actions = [
             action
             for action in self.pending_actions
-            if action.action_type in {"kill", "inspect", "save", "poison", "skip"}
+            if action.action_type in {"kill", "inspect", "save", "poison", "protect", "skip"}
         ]
         self.game_state.night_actions = []
         for action in night_actions:
@@ -530,6 +550,9 @@ class WerewolfEngine:
             )
         resolution = self.resolver.resolve_night(self.game_state.night_actions)
         self._record_inspection_results(self.game_state.night_actions)
+        self.game_state.guard_protected_seat = resolution.protected_player
+        if resolution.protected_player is not None:
+            self.game_state.guard_last_protected_seat = resolution.protected_player
         self.game_state.last_night_deaths = list(resolution.killed_players)
         for seat_number in resolution.killed_players:
             self._mark_dead(seat_number, reason="night")
@@ -537,12 +560,13 @@ class WerewolfEngine:
             "wolf_target": resolution.wolf_target,
             "saved_player": resolution.saved_player,
             "poisoned_player": resolution.poisoned_player,
+            "protected_player": resolution.protected_player,
             "killed_players": resolution.killed_players,
         })
         self.pending_actions = [
             action
             for action in self.pending_actions
-            if action.action_type not in {"kill", "inspect", "save", "poison", "skip"}
+            if action.action_type not in {"kill", "inspect", "save", "poison", "protect", "skip"}
         ]
         self.check_win()
         return resolution.killed_players
@@ -633,10 +657,14 @@ class WerewolfEngine:
             "inspect": "seer_inspect",
             "save": "witch_save",
             "poison": "witch_poison",
+            "protect": "guard_protect",
             "shoot": "hunter_shoot",
         }
         return event_map.get(action.action_type, action.action_type)
 
     @staticmethod
     def _role_acts_at_night(role: str | None) -> bool:
-        return role in {"werewolf", "seer", "witch"}
+        return role in {"werewolf", "seer", "witch", "guard"}
+
+    def _has_guard(self) -> bool:
+        return self.config.roles.get("guard", 0) > 0

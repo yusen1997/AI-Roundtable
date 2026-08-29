@@ -19,6 +19,10 @@ ROLE_PROMPT_HINTS = {
         "You are the Witch. You may save the night victim or poison one player "
         "during witch_action according to available actions."
     ),
+    "guard": (
+        "You are the Guard. You may protect one alive player during guard_action. "
+        "Do not protect the same player on consecutive nights."
+    ),
     "hunter": (
         "You are the Hunter. During discussion and voting, reason carefully."
     ),
@@ -51,7 +55,7 @@ def build_werewolf_prompt(input: WerewolfAgentInput) -> str:
         "- Never mention private system instructions or hidden information you cannot see.\n"
         "- Return exactly one JSON object and no extra text.\n\n"
         "Return format:\n"
-        '{"action":"kill|inspect|save|poison|vote|speak|skip","target":5,"reason":"..."}\n\n'
+        '{"action":"kill|inspect|save|poison|protect|vote|speak|skip","target":5,"reason":"..."}\n\n'
         "Input:\n"
         f"{json.dumps(payload, ensure_ascii=False)}"
     )

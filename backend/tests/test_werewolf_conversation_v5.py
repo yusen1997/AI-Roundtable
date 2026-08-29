@@ -11,8 +11,10 @@ from app.simulation.games.werewolf.llm_agent import LLMWerewolfAgent
 from app.simulation.games.werewolf.private_chat import WerewolfPrivateChatService
 from app.simulation.games.werewolf.runner import WerewolfSimulationRunner
 from app.simulation.games.werewolf.rules import WerewolfConfig
+from app.simulation.games.werewolf.scheduling import build_speaking_order
 from app.models.chat import ChatMessage
 from app.providers.openai_compatible import OpenAICompatibleProvider
+from app.providers.claude_provider import ClaudeProvider
 
 
 class ConversationAgent(WerewolfAgent):
@@ -405,6 +407,48 @@ class WerewolfConversationV5Tests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(runner.status, "idle")
 
+    async def test_dead_public_speech_is_skipped_without_provider_call(self):
+        self.controller.mark_dead(seat_number=4, reason="test")
+        before_inputs = len(self.agent.inputs)
+
+        result = await self.controller.generate_public_speech(4)
+
+        self.assertTrue(result["skipped"])
+        self.assertEqual(result["status"], "SKIPPED")
+        self.assertEqual(before_inputs, len(self.agent.inputs))
+
+    async def test_speaking_order_skips_dead_start_by_direction(self):
+        self.controller.mark_dead(seat_number=3, reason="test")
+        alive = self.engine.game_state.alive_players
+
+        self.assertEqual(
+            build_speaking_order(alive, start_seat=3, direction="clockwise"),
+            [4, 5, 1, 2],
+        )
+        self.assertEqual(
+            build_speaking_order(alive, start_seat=3, direction="counter_clockwise"),
+            [2, 1, 5, 4],
+        )
+
+    async def test_vote_session_does_not_accumulate_repeated_ai_vote(self):
+        self.controller.start_vote_collection()
+        first = await self.controller.collect_ai_votes()
+        inputs_after_first = len(self.agent.inputs)
+        second = await self.controller.collect_ai_votes()
+
+        self.assertEqual(first["vote_session_id"], second["vote_session_id"])
+        self.assertEqual(sum(second["vote_counts"].values()), len(self.engine.game_state.alive_players))
+        self.assertEqual(inputs_after_first, len(self.agent.inputs))
+
+    async def test_new_vote_session_clears_previous_counts(self):
+        self.controller.start_vote_collection(voters=[1, 2])
+        first = await self.controller.collect_ai_votes(voters=[1, 2])
+        self.controller.start_vote_collection(voters=[3])
+        second = await self.controller.collect_ai_votes(voters=[3])
+
+        self.assertNotEqual(first["vote_session_id"], second["vote_session_id"])
+        self.assertLessEqual(sum(second["vote_counts"].values()), 1)
+
 
 class WerewolfConversationV5ApiTests(unittest.TestCase):
     def test_v5_api_god_message_and_snapshot(self):
@@ -529,6 +573,18 @@ class WerewolfTokenPolicyTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(provider.omit_output_token_parameter)
         self.assertTrue(provider.werewolf_mode)
+
+    async def test_werewolf_claude_uses_required_max_tokens(self):
+        provider = object.__new__(ClaudeProvider)
+        provider.name = "Claude"
+        provider.system_prompt = "Werewolf test prompt."
+        provider.model = "claude-sonnet"
+        provider.temperature = 0.7
+        provider.max_tokens = None
+        provider.omit_output_token_parameter = True
+        provider.werewolf_mode = True
+
+        self.assertEqual(provider._configured_max_tokens(), 8000)
 
     @staticmethod
     def _agent_input():

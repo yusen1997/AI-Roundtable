@@ -82,7 +82,7 @@ def build_visible_context(
                 private_history.extend(entries)
             continue
 
-        if chat.chat_type in {"seer", "witch", "hunter"}:
+        if chat.chat_type in {"seer", "witch", "hunter", "guard"}:
             visible = chat.chat_type == role and viewer_seat in chat.participants
             label = f"{chat.chat_type.title()} Private"
             source_matrix[label] = _source_entry(
@@ -148,6 +148,59 @@ def build_visible_context(
         visible_information=visible,
         source_matrix=source_matrix,
     )
+
+
+def build_channel_context(
+    engine: Any,
+    *,
+    viewer_seat: int,
+    current_phase: str,
+    conversation,
+    channel_id: str,
+    private_chats: WerewolfPrivateChatService | None = None,
+) -> VisibleWerewolfContext:
+    """Build the single AI context for a channel response.
+
+    The context is filtered by backend-owned channel visibility. Backend/AI
+    callers should use this instead of handing full private chat history to a
+    model and asking it to ignore hidden information.
+    """
+    private_chats = private_chats or WerewolfPrivateChatService(engine)
+    context = build_visible_context(
+        engine,
+        viewer_seat=viewer_seat,
+        current_phase=current_phase,
+        conversation=conversation,
+        private_chats=private_chats,
+    )
+    if channel_id == "public":
+        context.memory["active_channel"] = "public"
+        context.memory["active_channel_history"] = list(context.public_history)
+        return context
+
+    channel_history: list[str] = []
+    for chat in private_chats.list_visible_chats(god=True):
+        is_active_channel = (
+            chat.id == channel_id
+            or chat.chat_type == channel_id
+            or (channel_id == "wolves" and chat.chat_type == "wolf")
+        )
+        if not is_active_channel:
+            continue
+        if viewer_seat not in chat.participants:
+            context.source_matrix[f"Blocked Channel {channel_id}"] = _source_entry(
+                False,
+                len(chat.messages),
+                "Viewer is not a member of this channel.",
+            )
+            continue
+        channel_history = [_chat_entry(message) for message in chat.messages]
+        break
+
+    context.private_history = channel_history
+    context.memory["active_channel"] = channel_id
+    context.memory["active_channel_history"] = list(channel_history)
+    return context
 
 
 def build_god_context_inspector(

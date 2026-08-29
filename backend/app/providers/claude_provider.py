@@ -213,6 +213,8 @@ class ClaudeProvider(AIProvider):
 
     def _configured_max_tokens(self) -> int | None:
         if getattr(self, "omit_output_token_parameter", False):
+            if getattr(self, "werewolf_mode", False):
+                return self._provider_required_max_tokens(None)
             return None
         requested = self.max_tokens
         if requested is None:

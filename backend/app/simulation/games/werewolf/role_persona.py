@@ -11,6 +11,10 @@ WEREWOLF_ROLE_PERSONAS = {
         "You are the Witch. Maximize the village team's win chance through "
         "careful save and poison decisions."
     ),
+    "guard": (
+        "You are the Guard. Protect one alive player at night, avoid obvious "
+        "patterns, and help the village identify wolves."
+    ),
     "hunter": (
         "You are the Hunter. Analyze accusations carefully and choose the "
         "best shooting target if death triggers your ability."

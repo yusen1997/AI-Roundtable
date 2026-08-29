@@ -1,10 +1,10 @@
-export function validateRegistration(username, password, confirmPassword) {
-  if (!username.trim()) return "Username is required.\n用户名不能为空。";
+export function validateRegistration(username, password, confirmPassword, messages = {}) {
+  if (!username.trim()) return messages.usernameRequired || "Username is required.";
   if (password.length < 6) {
-    return "Password must contain at least 6 characters.\n密码长度至少为 6 位。";
+    return messages.passwordTooShort || "Password must contain at least 6 characters.";
   }
   if (password !== confirmPassword) {
-    return "Password confirmation does not match.\n两次密码输入不一致。";
+    return messages.passwordMismatch || "Password confirmation does not match.";
   }
   return "";
 }

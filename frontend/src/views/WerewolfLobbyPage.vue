@@ -1,17 +1,20 @@
 <script setup>
 import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
+import { useI18n } from "vue-i18n";
 import SimulationSeatManager from "../components/SimulationSeatManager.vue";
 import { apiRequest } from "../utils/api.js";
+import { safeText } from "../utils/i18nSafe.js";
 
 defineProps({
   models: { type: Array, default: () => [] },
 });
 
 const router = useRouter();
+const { t } = useI18n();
 const playerCount = ref(9);
 const hasBadge = ref(false);
-const hasWolfKing = ref(false);
+const hasGuard = ref(false);
 const hasWitch = ref(true);
 const hasHunter = ref(true);
 const seats = ref([]);
@@ -19,13 +22,21 @@ const errorMessage = ref("");
 const isCreating = ref(false);
 
 const ROLE_OPTIONS = [
-  { id: "hidden", label: "Hidden / 隐藏" },
-  { id: "werewolf", label: "Werewolf / 狼人" },
-  { id: "seer", label: "Seer / 预言家" },
-  { id: "witch", label: "Witch / 女巫" },
-  { id: "hunter", label: "Hunter / 猎人" },
-  { id: "villager", label: "Villager / 村民" },
+  { id: "hidden", labelKey: "werewolf.hidden" },
+  { id: "werewolf", labelKey: "werewolf.werewolf" },
+  { id: "seer", labelKey: "werewolf.seer" },
+  { id: "witch", labelKey: "werewolf.witch" },
+  { id: "guard", labelKey: "werewolf.guard" },
+  { id: "hunter", labelKey: "werewolf.hunter" },
+  { id: "villager", labelKey: "werewolf.villager" },
 ];
+const translatedRoleOptions = computed(() => ROLE_OPTIONS.map((role) => ({
+  ...role,
+  label: t(role.labelKey),
+})));
+const roleLabelMap = computed(() => Object.fromEntries(
+  ROLE_OPTIONS.map((role) => [role.id, t(role.labelKey)]),
+));
 
 const roleCounts = computed(() => {
   const count = Number(playerCount.value);
@@ -33,12 +44,14 @@ const roleCounts = computed(() => {
   const seer = count >= 6 ? 1 : 0;
   const witch = hasWitch.value && count >= 6 ? 1 : 0;
   const hunter = hasHunter.value && count >= 8 ? 1 : 0;
+  const guard = hasGuard.value ? 1 : 0;
   return {
     werewolf: wolves,
     seer,
     witch,
+    guard,
     hunter,
-    villager: Math.max(0, count - wolves - seer - witch - hunter),
+    villager: Math.max(0, count - wolves - seer - witch - guard - hunter),
   };
 });
 
@@ -54,6 +67,7 @@ function playerPayload() {
 }
 
 async function createGame() {
+  if (isCreating.value) return;
   errorMessage.value = "";
   isCreating.value = true;
   try {
@@ -65,7 +79,7 @@ async function createGame() {
         config: {
           roles: roleCounts.value,
           has_badge: hasBadge.value,
-          has_wolf_king: hasWolfKing.value,
+          has_guard: hasGuard.value,
           has_witch: hasWitch.value,
           has_hunter: hasHunter.value,
           tie_mode: "random",
@@ -73,9 +87,11 @@ async function createGame() {
         players: playerPayload(),
       }),
     });
+    if (!payload?.simulation_id) throw new Error(t("werewolf.failedCreateGame"));
     router.push(`/simulation/werewolf/${payload.simulation_id}`);
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "Failed to create game.\n创建游戏失败。";
+    console.error("[Werewolf UI] create game failed", error);
+    errorMessage.value = error instanceof Error ? safeText(error.message) : t("werewolf.failedCreateGame");
   } finally {
     isCreating.value = false;
   }
@@ -85,26 +101,26 @@ async function createGame() {
 <template>
   <main class="werewolf-lobby">
     <section class="shell">
-      <nav class="breadcrumb">Home / Simulation / Werewolf<br />首页 / 模拟模式 / 狼人杀</nav>
+      <nav class="breadcrumb">{{ t("werewolf.lobbyBreadcrumb") }}</nav>
       <header>
-        <span class="eyebrow">WEREWOLF LOBBY</span>
-        <h1>Werewolf Lobby<br /><span>狼人杀大厅</span></h1>
-        <p>Randomize seats, models, personas, and roles before starting the game.<br />开始游戏前随机编排席位、模型、Persona 和身份。</p>
+        <span class="eyebrow">{{ t("simulation.werewolf") }}</span>
+        <h1>{{ t("werewolf.lobbyTitle") }}</h1>
+        <p>{{ t("werewolf.lobbySubtitle") }}</p>
       </header>
 
       <section class="config-card">
         <label>
-          Player Count / 玩家数量
+          {{ t("werewolf.playerCount") }}
           <input v-model.number="playerCount" type="number" min="3" max="12" />
         </label>
-        <label class="check"><input v-model="hasBadge" type="checkbox" /> Sheriff Badge / 警长徽章</label>
-        <label class="check"><input v-model="hasWolfKing" type="checkbox" /> Wolf King / 狼王</label>
-        <label class="check"><input v-model="hasWitch" type="checkbox" /> Witch / 女巫</label>
-        <label class="check"><input v-model="hasHunter" type="checkbox" /> Hunter / 猎人</label>
+        <label class="check"><input v-model="hasBadge" type="checkbox" /> {{ t("werewolf.sheriffBadge") }}</label>
+        <label class="check"><input v-model="hasGuard" type="checkbox" /> {{ t("werewolf.guard") }}</label>
+        <label class="check"><input v-model="hasWitch" type="checkbox" /> {{ t("werewolf.witch") }}</label>
+        <label class="check"><input v-model="hasHunter" type="checkbox" /> {{ t("werewolf.hunter") }}</label>
       </section>
 
       <div class="roles-preview">
-        <span v-for="(count, role) in roleCounts" :key="role">{{ role }}: <strong>{{ count }}</strong></span>
+        <span v-for="(count, role) in roleCounts" :key="role">{{ roleLabelMap[role] || role }}: <strong>{{ count }}</strong></span>
       </div>
 
       <SimulationSeatManager
@@ -112,15 +128,15 @@ async function createGame() {
         :models="models"
         :initial-count="playerCount"
         :min-seats="3"
-        :roles="ROLE_OPTIONS"
+        :roles="translatedRoleOptions"
         :role-counts="roleCounts"
         show-roles
       />
 
       <button class="create-button" :disabled="isCreating" @click="createGame">
-        {{ isCreating ? "Creating... / 创建中……" : "Start Game / 开始游戏" }}
+        {{ isCreating ? t("werewolf.creating") : t("werewolf.startGame") }}
       </button>
-      <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
+      <p v-if="errorMessage" class="error">{{ safeText(errorMessage) }}</p>
     </section>
   </main>
 </template>

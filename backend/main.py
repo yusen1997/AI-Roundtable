@@ -16,7 +16,7 @@ from app.api.discussions import (
 
 app = FastAPI(
     title="AI Roundtable API",
-    version="0.5.0",
+    version="0.6.0",
     description=(
         "Backend service for AI Roundtable.\n"
         "AI圆桌讨论后端服务。"

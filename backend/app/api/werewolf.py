@@ -193,6 +193,11 @@ class RecordHunterShotRequest(BaseModel):
     target: int | None = Field(default=None, ge=1)
 
 
+class SheriffBadgeV5Request(BaseModel):
+    action: str = "grant"
+    seat: int | None = Field(default=None, ge=1)
+
+
 class MarkSeatRequest(BaseModel):
     seat: int = Field(ge=1)
     reason: str = "manual"
@@ -662,6 +667,7 @@ async def submit_human_night_action(
         "werewolf": {"kill"},
         "seer": {"inspect"},
         "witch": {"save", "poison", "skip"},
+        "guard": {"protect", "skip"},
         "hunter": {"shoot", "skip"},
         "villager": {"skip"},
     }
@@ -935,7 +941,7 @@ async def get_or_create_werewolf_v5_wolf_chat(simulation_id: str):
 @router.post("/{simulation_id}/conversation-v5/role-chat/{role_id}")
 async def get_or_create_werewolf_v5_role_chat(simulation_id: str, role_id: str):
     engine = _get_engine(simulation_id)
-    if role_id not in {"seer", "witch"}:
+    if role_id not in {"seer", "witch", "guard"}:
         raise HTTPException(status_code=400, detail="Unsupported role chat.")
     try:
         chat = WerewolfConversationV5Controller(engine).ensure_role_chat(role_id)
@@ -965,13 +971,13 @@ async def post_werewolf_v5_private_god_message(
 ):
     engine = _get_engine(simulation_id)
     try:
-        message = WerewolfConversationV5Controller(engine).god_private_message(
+        result = await WerewolfConversationV5Controller(engine).god_private_message_with_auto_response(
             chat_id=chat_id,
             content=request.content,
         )
     except (KeyError, PermissionError) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return message.model_dump(mode="json")
+    return result
 
 
 @router.post("/{simulation_id}/conversation-v5/private-chat/{chat_id}/ai-reply")
@@ -1052,6 +1058,38 @@ async def record_werewolf_v5_hunter_shot(
         actor_seat=request.actor_seat,
         target=request.target,
     )
+
+
+@router.post("/{simulation_id}/conversation-v5/record/guard-protect")
+async def record_werewolf_v5_guard_protect(
+    simulation_id: str,
+    request: RecordTargetRequest,
+):
+    engine = _get_engine(simulation_id)
+    try:
+        return WerewolfConversationV5Controller(engine).record_guard_protect(
+            actor_seat=request.actor_seat,
+            target=request.target,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{simulation_id}/conversation-v5/sheriff/badge")
+async def update_werewolf_v5_sheriff_badge(
+    simulation_id: str,
+    request: SheriffBadgeV5Request,
+):
+    engine = _get_engine(simulation_id)
+    controller = WerewolfConversationV5Controller(engine)
+    try:
+        if request.action == "destroy":
+            return controller.destroy_sheriff_badge()
+        if request.seat is None:
+            raise ValueError("Badge target seat is required.")
+        return controller.grant_sheriff_badge(seat_number=request.seat)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/{simulation_id}/conversation-v5/vote/start")
@@ -1466,6 +1504,7 @@ def _build_config(request: CreateWerewolfRequest) -> WerewolfConfig:
         "seer": request.config.get("seer", 0),
         "witch": request.config.get("witch", 0),
         "hunter": request.config.get("hunter", 0),
+        "guard": request.config.get("guard", 0),
         "villager": request.config.get("villager", 0),
     }
     if role_counts["villager"] == 0:
@@ -1479,7 +1518,7 @@ def _build_config(request: CreateWerewolfRequest) -> WerewolfConfig:
         players_count=request.player_count,
         roles=role_counts,
         sheriff_enabled=bool(request.config.get("has_badge", request.config.get("sheriff_enabled", False))),
-        wolf_king_enabled=bool(request.config.get("has_wolf_king", request.config.get("wolf_king_enabled", False))),
+        wolf_king_enabled=False,
         tie_mode=request.config.get("tie_mode", "no_execute"),
         night_death_last_word=bool(request.config.get("night_death_last_word", False)),
         wolf_discussion_rounds=int(request.config.get("wolf_discussion_rounds", 1)),
@@ -1531,7 +1570,7 @@ def _public_config(engine) -> dict:
         "player_count": engine.config.players_count,
         "roles": engine.config.roles,
         "has_badge": engine.config.sheriff_enabled,
-        "has_wolf_king": engine.config.wolf_king_enabled,
+        "has_guard": engine.config.roles.get("guard", 0) > 0,
         "win_rule": engine.config.win_condition,
         "tie_mode": engine.config.tie_mode,
         "night_death_last_word": engine.config.night_death_last_word,
@@ -1547,6 +1586,7 @@ def _looks_like_game_config(config: dict[str, Any]) -> bool:
             "win_rule",
             "has_badge",
             "has_wolf_king",
+            "has_guard",
             "has_witch",
             "has_hunter",
             "night_death_last_word",
@@ -1576,6 +1616,7 @@ def _default_role_counts(player_count: int) -> dict[str, int]:
         "seer": seer,
         "witch": witch,
         "hunter": hunter,
+        "guard": 0,
         "villager": max(0, villager),
     }
 
@@ -1637,6 +1678,7 @@ def _role_abilities(role: str) -> list[str]:
         "werewolf": ["kill", "wolf_chat", "vote", "speak"],
         "seer": ["inspect", "vote", "speak"],
         "witch": ["save", "poison", "vote", "speak"],
+        "guard": ["protect", "vote", "speak"],
         "hunter": ["shoot", "vote", "speak"],
         "villager": ["vote", "speak"],
     }

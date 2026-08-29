@@ -15,9 +15,13 @@ class WerewolfPrivateChatMessage(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     simulation_id: str
     chat_id: str
+    channel_id: str | None = None
+    request_id: str | None = None
+    trigger_message_id: str | None = None
     speaker: str
     speaker_seat: int | None = None
     content: str
+    source: str = "human"
     created_at: datetime = Field(default_factory=utc_now)
 
 
@@ -88,20 +92,31 @@ class WerewolfPrivateChatService:
         content: str,
         speaker_seat: int | None = None,
         god: bool = False,
+        source: str | None = None,
+        channel_id: str | None = None,
+        request_id: str | None = None,
+        trigger_message_id: str | None = None,
     ) -> WerewolfPrivateChatMessage:
         chat = self._find_chat(chat_id)
         self._assert_can_access(chat, requester_seat=speaker_seat, god=god)
         message = WerewolfPrivateChatMessage(
             simulation_id=self.engine.simulation.id,
             chat_id=chat_id,
+            channel_id=channel_id,
+            request_id=request_id,
+            trigger_message_id=trigger_message_id,
             speaker=speaker,
             speaker_seat=speaker_seat,
             content=content,
+            source=source or ("human" if god or speaker_seat is not None else "system"),
         )
         chat.messages.append(message)
         event_type = "WOLF_CHAT_MESSAGE" if chat.chat_type == "wolf" else "PRIVATE_CHAT_MESSAGE"
         self._record(event_type, {
             "chat_id": chat_id,
+            "channel_id": channel_id,
+            "request_id": request_id,
+            "trigger_message_id": trigger_message_id,
             "speaker": speaker,
             "speaker_seat": speaker_seat,
             "content": content,

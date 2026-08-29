@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
 import { apiFetch, apiRequest } from "../utils/api.js";
 import SimulationSeatManager from "./SimulationSeatManager.vue";
 import WerewolfGameRoom from "./WerewolfGameRoom.vue";
@@ -9,9 +10,11 @@ const props = defineProps({
   models: { type: Array, default: () => [] },
 });
 
+const { t } = useI18n();
+
 const playerCount = ref(9);
 const hasBadge = ref(false);
-const hasWolfKing = ref(false);
+const hasGuard = ref(false);
 const hasWitch = ref(true);
 const hasHunter = ref(true);
 const seats = ref([]);
@@ -32,24 +35,35 @@ const speechContent = ref("");
 let streamAbortController = null;
 
 const ROLE_OPTIONS = [
-  { id: "hidden", label: "Hidden / 隐藏" },
-  { id: "werewolf", label: "Werewolf / 狼人" },
-  { id: "seer", label: "Seer / 预言家" },
-  { id: "witch", label: "Witch / 女巫" },
-  { id: "hunter", label: "Hunter / 猎人" },
-  { id: "villager", label: "Villager / 村民" },
+  { id: "hidden", labelKey: "werewolf.hidden" },
+  { id: "werewolf", labelKey: "werewolf.werewolf" },
+  { id: "seer", labelKey: "werewolf.seer" },
+  { id: "witch", labelKey: "werewolf.witch" },
+  { id: "guard", labelKey: "werewolf.guard" },
+  { id: "hunter", labelKey: "werewolf.hunter" },
+  { id: "villager", labelKey: "werewolf.villager" },
 ];
+
+const translatedRoleOptions = computed(() => ROLE_OPTIONS.map((role) => ({
+  ...role,
+  label: t(role.labelKey),
+})));
+const roleLabelMap = computed(() => Object.fromEntries(
+  ROLE_OPTIONS.map((role) => [role.id, t(role.labelKey)]),
+));
 
 const roleCounts = computed(() => {
   const wolves = Math.max(1, Math.floor(Number(playerCount.value) / 3));
   const seer = Number(playerCount.value) >= 6 ? 1 : 0;
   const witch = hasWitch.value && Number(playerCount.value) >= 6 ? 1 : 0;
   const hunter = hasHunter.value && Number(playerCount.value) >= 8 ? 1 : 0;
-  const villager = Number(playerCount.value) - wolves - seer - witch - hunter;
+  const guard = hasGuard.value ? 1 : 0;
+  const villager = Number(playerCount.value) - wolves - seer - witch - guard - hunter;
   return {
     werewolf: wolves,
     seer,
     witch,
+    guard,
     hunter,
     villager: Math.max(0, villager),
   };
@@ -88,7 +102,7 @@ async function createGame() {
         config: {
           roles: roleCounts.value,
           has_badge: hasBadge.value,
-          has_wolf_king: hasWolfKing.value,
+          has_guard: hasGuard.value,
           has_witch: hasWitch.value,
           has_hunter: hasHunter.value,
           tie_mode: "random",
@@ -110,7 +124,7 @@ async function createGame() {
     stopLiveStream();
     await refreshState();
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "Failed to create game.\n创建游戏失败。";
+    errorMessage.value = error instanceof Error ? error.message : t("werewolf.failedCreateGame");
   } finally {
     isLoading.value = false;
   }
@@ -161,7 +175,7 @@ async function startLiveStream() {
       `/api/werewolf/${simulationId.value}/events/stream?from_index=${fromIndex}&follow=true&timeout_seconds=120`,
       { signal: streamAbortController.signal },
     );
-    if (!response.ok || !response.body) throw new Error("Live stream failed.");
+    if (!response.ok || !response.body) throw new Error(t("werewolf.liveStreamFailed"));
     const reader = response.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
@@ -176,7 +190,7 @@ async function startLiveStream() {
     if (buffer.trim()) handleSseFrame(buffer);
   } catch (error) {
     if (error.name !== "AbortError") {
-      errorMessage.value = error instanceof Error ? error.message : "Live stream failed.\n实时流连接失败。";
+      errorMessage.value = error instanceof Error ? error.message : t("werewolf.liveStreamFailed");
     }
   } finally {
     isLive.value = false;
@@ -266,7 +280,7 @@ async function startHostedVote() {
 
 async function generateSpeech() {
   if (!simulationId.value) return;
-  liveStatus.value = "Generating speech...";
+  liveStatus.value = t("werewolf.generatingSpeech");
   await apiRequest(`/api/werewolf/${simulationId.value}/speaker/next`, {
     method: "POST",
   });
@@ -277,7 +291,7 @@ async function generateSpeech() {
 
 async function generateVote() {
   if (!simulationId.value) return;
-  liveStatus.value = "Generating votes...";
+  liveStatus.value = t("werewolf.generatingVotes");
   await apiRequest(`/api/werewolf/${simulationId.value}/ai-vote/start`, {
     method: "POST",
   });
@@ -287,7 +301,7 @@ async function generateVote() {
 
 async function generateNightAction() {
   if (!simulationId.value) return;
-  liveStatus.value = "Generating night actions...";
+  liveStatus.value = t("werewolf.generatingNightActions");
   await apiRequest(`/api/werewolf/${simulationId.value}/night-action/start`, {
     method: "POST",
   });
@@ -346,28 +360,28 @@ async function recordSpeech() {
     <header class="console-header">
       <div>
         <span class="eyebrow">WEREWOLF V1</span>
-        <h2>Werewolf God Console<br /><span>狼人杀上帝控制台</span></h2>
-        <p>Create a playable simulation, manage phases, submit actions, and replay events.<br />创建可玩的模拟局，控制阶段、提交动作并回放事件。</p>
+        <h2>{{ t("werewolf.godConsole") }}</h2>
+        <p>{{ t("werewolf.godConsoleSubtitle") }}</p>
       </div>
       <div v-if="simulationId" class="simulation-id">
-        Simulation ID<br /><strong>{{ simulationId }}</strong>
+        {{ t("simulation.simulationId") }}<br /><strong>{{ simulationId }}</strong>
       </div>
     </header>
 
     <div class="setup-grid">
       <label>
-        Player Count / 玩家数量
+        {{ t("werewolf.playerCount") }}
         <input v-model.number="playerCount" type="number" min="3" max="12" />
       </label>
-      <label class="check"><input v-model="hasBadge" type="checkbox" /> Sheriff Badge / 警长徽章</label>
-      <label class="check"><input v-model="hasWolfKing" type="checkbox" /> Wolf King / 狼王</label>
-      <label class="check"><input v-model="hasWitch" type="checkbox" /> Witch / 女巫</label>
-      <label class="check"><input v-model="hasHunter" type="checkbox" /> Hunter / 猎人</label>
+      <label class="check"><input v-model="hasBadge" type="checkbox" /> {{ t("werewolf.sheriffBadge") }}</label>
+      <label class="check"><input v-model="hasGuard" type="checkbox" /> {{ t("werewolf.guard") }}</label>
+      <label class="check"><input v-model="hasWitch" type="checkbox" /> {{ t("werewolf.witch") }}</label>
+      <label class="check"><input v-model="hasHunter" type="checkbox" /> {{ t("werewolf.hunter") }}</label>
     </div>
 
     <div class="roles-preview">
       <span v-for="(count, role) in roleCounts" :key="role">
-        {{ role }}: <strong>{{ count }}</strong>
+        {{ roleLabelMap[role] || role }}: <strong>{{ count }}</strong>
       </span>
     </div>
 
@@ -376,31 +390,31 @@ async function recordSpeech() {
       :models="models"
       :initial-count="playerCount"
       :min-seats="3"
-      :roles="ROLE_OPTIONS"
+      :roles="translatedRoleOptions"
       show-roles
     />
 
     <div class="actions">
       <button type="button" :disabled="isLoading" @click="createGame">
-        {{ simulationId ? "Create New Game / 创建新游戏" : "Create Game / 创建游戏" }}
+        {{ simulationId ? t("werewolf.createNewGame") : t("werewolf.createGame") }}
       </button>
-      <button type="button" :disabled="!simulationId" @click="refreshState">Refresh State / 刷新状态</button>
-      <button type="button" :disabled="!simulationId" @click="loadGodView">God View / 上帝视角</button>
-      <button type="button" :disabled="!simulationId" @click="advancePhase">Advance Phase / 推进阶段</button>
+      <button type="button" :disabled="!simulationId" @click="refreshState">{{ t("werewolf.refreshState") }}</button>
+      <button type="button" :disabled="!simulationId" @click="loadGodView">{{ t("werewolf.godView") }}</button>
+      <button type="button" :disabled="!simulationId" @click="advancePhase">{{ t("werewolf.advancePhase") }}</button>
     </div>
 
     <section v-if="simulationId" class="live-panel">
       <div>
-        <h3>AI Match Mode / AI 对局模式</h3>
-        <p>Live Status / 实时状态: <strong>{{ liveStatus }}</strong></p>
+        <h3>{{ t("werewolf.aiMatchMode") }}</h3>
+        <p>{{ t("werewolf.liveStatus") }}: <strong>{{ liveStatus }}</strong></p>
       </div>
       <div class="actions">
-        <button type="button" @click="startAiGame">Start AI Game / 开始AI对局</button>
-        <button type="button" @click="pauseAiGame">Pause / 暂停</button>
-        <button type="button" @click="resumeAiGame">Resume / 继续</button>
-        <button type="button" @click="stopAiGame">Stop / 停止</button>
+        <button type="button" @click="startAiGame">{{ t("werewolf.startAiGame") }}</button>
+        <button type="button" @click="pauseAiGame">{{ t("werewolf.pause") }}</button>
+        <button type="button" @click="resumeAiGame">{{ t("werewolf.resume") }}</button>
+        <button type="button" @click="stopAiGame">{{ t("werewolf.stop") }}</button>
         <button type="button" @click="startLiveStream">
-          {{ isLive ? "Live Mode On / 直播中" : "Live Mode / 实时模式" }}
+          {{ isLive ? t("werewolf.liveModeOn") : t("werewolf.liveMode") }}
         </button>
       </div>
     </section>
@@ -408,48 +422,49 @@ async function recordSpeech() {
     <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
 
     <section v-if="state" class="state-card">
-      <h3>Public State / 公开状态</h3>
+      <h3>{{ t("werewolf.publicState") }}</h3>
       <div class="state-grid">
-        <span>Phase / 阶段: <strong>{{ state.phase }}</strong></span>
-        <span>Day / 天数: <strong>{{ state.day }}</strong></span>
-        <span>Alive / 存活: <strong>{{ state.alive_players?.join(", ") }}</strong></span>
-        <span>Dead / 死亡: <strong>{{ state.dead_players?.join(", ") || "-" }}</strong></span>
-        <span>Winner / 胜者: <strong>{{ state.winner || "-" }}</strong></span>
+        <span>{{ t("werewolf.phase") }}: <strong>{{ state.phase }}</strong></span>
+        <span>{{ t("werewolf.day") }}: <strong>{{ state.day }}</strong></span>
+        <span>{{ t("werewolf.alive") }}: <strong>{{ state.alive_players?.join(", ") }}</strong></span>
+        <span>{{ t("werewolf.dead") }}: <strong>{{ state.dead_players?.join(", ") || "-" }}</strong></span>
+        <span>{{ t("werewolf.winner") }}: <strong>{{ state.winner || "-" }}</strong></span>
       </div>
     </section>
 
     <section v-if="simulationId" class="manual-panel">
-      <h3>Manual Action / 手动动作</h3>
+      <h3>{{ t("werewolf.manualAction") }}</h3>
       <div class="manual-grid">
-        <label>Seat / 席位<input v-model.number="actionSeat" type="number" min="1" :max="playerCount" /></label>
+        <label>{{ t("werewolf.seat") }}<input v-model.number="actionSeat" type="number" min="1" :max="playerCount" /></label>
         <label>
-          Action / 动作
+          {{ t("werewolf.action") }}
           <select v-model="actionType">
             <option value="kill">kill</option>
             <option value="inspect">inspect</option>
             <option value="save">save</option>
             <option value="poison">poison</option>
+            <option value="protect">protect</option>
             <option value="vote">vote</option>
             <option value="shoot">shoot</option>
             <option value="skip">skip</option>
           </select>
         </label>
-        <label>Target / 目标<input v-model.number="actionTarget" type="number" min="1" :max="playerCount" /></label>
-        <button type="button" @click="submitAction">Submit / 提交</button>
+        <label>{{ t("werewolf.target") }}<input v-model.number="actionTarget" type="number" min="1" :max="playerCount" /></label>
+        <button type="button" @click="submitAction">{{ t("common.submit") }}</button>
       </div>
     </section>
 
     <section v-if="simulationId" class="manual-panel">
-      <h3>Day Speech Event / 白天发言事件</h3>
+      <h3>{{ t("werewolf.daySpeechEvent") }}</h3>
       <div class="speech-grid">
-        <label>Seat / 席位<input v-model.number="speechSeat" type="number" min="1" :max="playerCount" /></label>
-        <textarea v-model="speechContent" placeholder="Record a player speech...&#10;记录一段玩家发言……" />
-        <button type="button" @click="recordSpeech">Record Speech / 记录发言</button>
+        <label>{{ t("werewolf.seat") }}<input v-model.number="speechSeat" type="number" min="1" :max="playerCount" /></label>
+        <textarea v-model="speechContent" :placeholder="t('werewolf.recordSpeechPlaceholder')" />
+        <button type="button" @click="recordSpeech">{{ t("werewolf.recordSpeech") }}</button>
       </div>
     </section>
 
     <section v-if="godView" class="god-card">
-      <h3>God View / 上帝视角</h3>
+      <h3>{{ t("werewolf.godView") }}</h3>
       <pre>{{ JSON.stringify(godView, null, 2) }}</pre>
     </section>
 

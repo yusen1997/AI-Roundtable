@@ -19,6 +19,8 @@ class WerewolfState(BaseModel):
     last_words: dict[int, str] = Field(default_factory=dict)
     last_night_deaths: list[int] = Field(default_factory=list)
     hunter_pending_seat: int | None = None
+    guard_protected_seat: int | None = None
+    guard_last_protected_seat: int | None = None
     sheriff_candidates: list[int] = Field(default_factory=list)
     sheriff_withdrawn: list[int] = Field(default_factory=list)
     sheriff_votes: dict[int, int] = Field(default_factory=dict)
@@ -94,6 +96,7 @@ class WerewolfState(BaseModel):
 
     def reset_night(self) -> None:
         self.night_actions = []
+        self.guard_protected_seat = None
         self.add_event("night_actions_reset")
 
     def reset_votes(self) -> None:

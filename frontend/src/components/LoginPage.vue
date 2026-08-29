@@ -1,9 +1,11 @@
 <script setup>
 import { ref } from "vue";
+import { useI18n } from "vue-i18n";
 import { apiRequest, setAuthToken } from "../utils/api.js";
 import { validateRegistration } from "../utils/authValidation.js";
 
 const emit = defineEmits(["authenticated"]);
+const { t } = useI18n();
 const mode = ref("login");
 const username = ref("");
 const password = ref("");
@@ -20,11 +22,11 @@ function switchMode(nextMode) {
 
 async function signIn() {
   if (!username.value.trim()) {
-    errorMessage.value = "Username is required.\n用户名不能为空。";
+    errorMessage.value = t("auth.usernameRequired");
     return;
   }
   if (!password.value) {
-    errorMessage.value = "Password is required.\n密码不能为空。";
+    errorMessage.value = t("auth.passwordRequired");
     return;
   }
 
@@ -45,7 +47,7 @@ async function submitLogin() {
   } catch (error) {
     errorMessage.value = error instanceof Error
       ? error.message
-      : "Login failed.\n登录失败。";
+      : t("auth.loginFailed");
   } finally {
     isSubmitting.value = false;
   }
@@ -60,6 +62,11 @@ async function handleRegister() {
     enteredUsername,
     enteredPassword,
     enteredConfirmPassword,
+    {
+      usernameRequired: t("auth.usernameRequired"),
+      passwordTooShort: t("auth.passwordTooShort"),
+      passwordMismatch: t("auth.passwordMismatch"),
+    },
   );
   if (validationError) {
     errorMessage.value = validationError;
@@ -81,7 +88,7 @@ async function handleRegister() {
   } catch (error) {
     errorMessage.value = error instanceof Error
       ? error.message
-      : "Registration failed.\n注册失败。";
+      : t("auth.registrationFailed");
   } finally {
     isSubmitting.value = false;
   }
@@ -96,49 +103,47 @@ function handleFormSubmit() {
   <main class="login-page">
     <form class="login-card" @submit.prevent="handleFormSubmit">
       <header>
-        <span>AI ROUNDTABLE</span>
-        <h1 v-if="mode === 'login'">Welcome Back<br /><small>欢迎回来</small></h1>
-        <h1 v-else>Create Account<br /><small>创建账号</small></h1>
-        <p v-if="mode === 'login'">Sign in to continue.<br />登录后继续使用。</p>
-        <p v-else>Join AI Roundtable beta.<br />加入 AI Roundtable 内测。</p>
+        <span>{{ t("auth.aiRoundtable") }}</span>
+        <h1>{{ mode === "login" ? t("auth.welcomeBack") : t("auth.createAccount") }}</h1>
+        <p>{{ mode === "login" ? t("auth.signInToContinue") : t("auth.joinBeta") }}</p>
       </header>
 
       <label>
-        Username / 用户名
+        {{ t("auth.username") }}
         <input
           v-model="username"
           autocomplete="username"
           maxlength="50"
-          placeholder="Enter username / 输入用户名"
+          :placeholder="t('auth.usernamePlaceholder')"
         />
       </label>
 
       <label>
-        Password / 密码
+        {{ t("auth.password") }}
         <input
           v-model="password"
           type="password"
           :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
           maxlength="72"
-          placeholder="Enter password / 输入密码"
+          :placeholder="t('auth.passwordPlaceholder')"
         />
       </label>
 
       <label v-if="mode === 'register'">
-        Confirm Password / 确认密码
+        {{ t("auth.confirmPassword") }}
         <input
           v-model="confirmPassword"
           type="password"
           autocomplete="new-password"
           maxlength="72"
-          placeholder="Enter password again / 再次输入密码"
+          :placeholder="t('auth.confirmPasswordPlaceholder')"
         />
       </label>
 
       <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
 
       <button v-if="mode === 'login'" type="submit" :disabled="isSubmitting">
-        Login / 登录
+        {{ t("auth.login") }}
       </button>
       <button
         v-else
@@ -146,7 +151,7 @@ function handleFormSubmit() {
         :disabled="isSubmitting"
         @click="handleRegister"
       >
-        Register / 注册
+        {{ t("auth.register") }}
       </button>
 
       <button
@@ -156,7 +161,7 @@ function handleFormSubmit() {
         :disabled="isSubmitting"
         @click="switchMode('register')"
       >
-        Create account / 创建账号
+        {{ t("auth.createAccountLink") }}
       </button>
       <button
         v-else
@@ -165,7 +170,7 @@ function handleFormSubmit() {
         :disabled="isSubmitting"
         @click="switchMode('login')"
       >
-        Already have an account? Back to Login<br />已有账号？返回登录
+        {{ t("auth.backToLogin") }}
       </button>
     </form>
   </main>

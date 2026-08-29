@@ -9,6 +9,7 @@ import WerewolfGamePage from "../views/WerewolfGamePage.vue";
 import AccountView from "../views/AccountView.vue";
 import LoginView from "../views/LoginView.vue";
 import { routeDefinitions } from "./routePaths.js";
+import { saveFrontendError } from "../utils/runtimeDebug.js";
 
 const components = {
   home: HomePage,
@@ -41,6 +42,11 @@ router.beforeEach((to) => {
     return { name: "home" };
   }
   return true;
+});
+
+router.onError((error, to) => {
+  saveFrontendError(error, "", `router.onError:${to?.fullPath || ""}`);
+  console.error("[Router error]", error, to);
 });
 
 export default router;

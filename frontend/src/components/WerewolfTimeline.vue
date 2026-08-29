@@ -1,27 +1,52 @@
 <script setup>
+import { useI18n } from "vue-i18n";
+import { safeText } from "../utils/i18nSafe.js";
 defineProps({
   events: { type: Array, default: () => [] },
 });
+const { t } = useI18n();
 
 function eventTitle(event) {
-  return event.event_type || event.type || "EVENT";
+  return safeText(event.event_type || event.type) || "EVENT";
 }
 
 function formatPayload(payload) {
   if (!payload || Object.keys(payload).length === 0) return "";
-  return JSON.stringify(payload, null, 2);
+  return JSON.stringify(localizedPayload(payload), null, 2);
+}
+
+function roleLabel(roleId) {
+  const key = {
+    hidden: "werewolf.hidden",
+    werewolf: "werewolf.werewolf",
+    wolf: "werewolf.werewolf",
+    seer: "werewolf.seer",
+    witch: "werewolf.witch",
+    hunter: "werewolf.hunter",
+    villager: "werewolf.villager",
+  }[String(roleId || "").toLowerCase()];
+  return key ? t(key) : roleId;
+}
+
+function localizedPayload(payload) {
+  if (Array.isArray(payload)) return payload.map(localizedPayload);
+  if (!payload || typeof payload !== "object") return payload;
+  return Object.fromEntries(Object.entries(payload).map(([key, value]) => {
+    if (["role", "role_id", "target_role"].includes(key)) return [key, roleLabel(value)];
+    return [key, localizedPayload(value)];
+  }));
 }
 </script>
 
 <template>
   <section class="timeline">
     <header>
-      <h2>Event Replay<br /><span>事件回放</span></h2>
-      <p>{{ events.length }} events / {{ events.length }} 条事件</p>
+      <h2>{{ t("werewolf.eventReplay") }}</h2>
+      <p>{{ t("werewolf.eventCount", { count: events.length }) }}</p>
     </header>
 
     <div v-if="!events.length" class="empty">
-      No events yet.<br />暂无事件。
+      {{ t("werewolf.noEvents") }}
     </div>
 
     <ol v-else class="event-list">
@@ -29,7 +54,7 @@ function formatPayload(payload) {
         <span class="index">{{ index + 1 }}</span>
         <div>
           <strong>{{ eventTitle(event) }}</strong>
-          <small>{{ event.timestamp }}</small>
+          <small>{{ safeText(event.timestamp) }}</small>
           <pre v-if="formatPayload(event.payload)">{{ formatPayload(event.payload) }}</pre>
         </div>
       </li>

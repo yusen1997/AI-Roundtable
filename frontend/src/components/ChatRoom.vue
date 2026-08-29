@@ -1,15 +1,18 @@
 <script setup>
 import { nextTick, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
 import SessionHistory from "./SessionHistory.vue";
 import ModelIcon from "./ModelIcon.vue";
 import { apiFetch } from "../utils/api.js";
+import { safeText } from "../utils/i18nSafe.js";
 
 const props = defineProps({
-  participants: { type: Array, required: true },
+  participants: { type: Array, default: () => [] },
   models: { type: Array, default: () => [] },
   loadingParticipants: { type: Boolean, default: false },
 });
 defineEmits(["back"]);
+const { t } = useI18n();
 
 const sessionId = ref("");
 const session = ref(null);
@@ -20,6 +23,14 @@ const isSending = ref(false);
 const thinkingSpeaker = ref("");
 const errorMessage = ref("");
 const errorDetail = ref("");
+const CREATE_TIMEOUT_MS = 30000;
+
+function fetchWithTimeout(path, options = {}, timeoutMs = CREATE_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  return apiFetch(path, { ...options, signal: controller.signal })
+    .finally(() => window.clearTimeout(timer));
+}
 
 function insertMention(name) {
   const mention = `@${name}`;
@@ -49,18 +60,18 @@ async function responseError(response) {
     const data = JSON.parse(text);
     return data.detail || text;
   } catch {
-    return text || `Request failed: ${response.status}`;
+    return text || `${t("common.requestFailed")}: ${response.status}`;
   }
 }
 
 async function createRoom() {
-  if (sessionId.value || isCreating.value || props.participants.length === 0) return;
+  if (sessionId.value || isCreating.value || props.loadingParticipants || (props.participants?.length ?? 0) === 0) return;
   isCreating.value = true;
   errorMessage.value = "";
   errorDetail.value = "";
 
   try {
-    const response = await apiFetch("/api/chatroom/create", {
+    const response = await fetchWithTimeout("/api/chatroom/create", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ participants: props.participants }),
@@ -68,24 +79,26 @@ async function createRoom() {
     if (!response.ok) throw new Error(await responseError(response));
 
     const created = await response.json();
+    if (!created?.session_id) throw new Error(t("chat.failedCreate"));
     sessionId.value = created.session_id;
 
-    const historyResponse = await apiFetch(`/api/session/${sessionId.value}`);
+    const historyResponse = await fetchWithTimeout(`/api/session/${sessionId.value}`);
     if (!historyResponse.ok) throw new Error(await responseError(historyResponse));
     const history = await historyResponse.json();
-    session.value = history.session;
-    messages.value = history.messages;
+    session.value = history?.session || null;
+    messages.value = Array.isArray(history?.messages) ? history.messages : [];
   } catch (error) {
+    console.error("[ChatRoom UI] create room failed", error);
     errorMessage.value = error instanceof Error
-      ? error.message
-      : "Failed to create the chat room.\n创建群聊失败。";
+      ? (error.name === "AbortError" ? t("chat.createTimeout") : error.message)
+      : t("chat.failedCreate");
   } finally {
     isCreating.value = false;
   }
 }
 
 watch(
-  () => props.participants,
+  () => [props.participants, props.loadingParticipants],
   () => createRoom(),
   { immediate: true, deep: true },
 );
@@ -116,7 +129,7 @@ async function sendMessage() {
       body: JSON.stringify({ message: cleanMessage }),
     });
     if (!response.ok) throw new Error(await responseError(response));
-    if (!response.body) throw new Error("Streaming is not supported by this browser.\n当前浏览器不支持流式响应。");
+    if (!response.body) throw new Error(t("chat.streamingUnsupported"));
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder("utf-8");
@@ -187,9 +200,10 @@ async function sendMessage() {
       }
     }
   } catch (error) {
+    console.error("[ChatRoom UI] send message failed", error);
     errorMessage.value = error instanceof Error
       ? error.message
-      : "Failed to send the group message.\n发送群聊消息失败。";
+      : t("chat.failedSend");
   } finally {
     thinkingSpeaker.value = "";
     isSending.value = false;
@@ -201,33 +215,33 @@ async function sendMessage() {
   <main class="chat-page">
     <section class="chat-shell">
       <header class="page-header">
-        <button type="button" class="back-button" :disabled="isSending" @click="$emit('back')">← Modes / 返回模式</button>
+        <button type="button" class="back-button" :disabled="isSending" @click="$emit('back')">{{ t("chat.backModes") }}</button>
         <div class="title-row">
-          <div><span class="eyebrow">OPEN CONVERSATION</span><h1>AI Group Chat<br /><small>AI群聊</small></h1><p>Every AI participant responds in sequence.<br />每个AI参与者将依次回复。</p></div>
-          <span v-if="sessionId" class="session-badge">Session / 会话<br />{{ sessionId }}</span>
+          <div><span class="eyebrow">{{ t("chat.eyebrow") }}</span><h1>{{ t("chat.title") }}</h1><p>{{ t("chat.subtitle") }}</p></div>
+          <span v-if="sessionId" class="session-badge">{{ t("common.session") }}<br />{{ sessionId }}</span>
         </div>
       </header>
 
-      <p v-if="isCreating || loadingParticipants" class="state">Creating chat room...<br />正在创建群聊……</p>
-      <p v-else-if="!participants.length" class="error">No AI participants are available.<br />没有可用的AI参与者。</p>
-      <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
+      <p v-if="isCreating || loadingParticipants" class="state">{{ t("chat.creating") }}</p>
+      <p v-else-if="!(participants?.length ?? 0)" class="error">{{ t("chat.noParticipants") }}</p>
+      <p v-if="errorMessage" class="error">{{ safeText(errorMessage) }}</p>
       <details v-if="errorDetail" class="error-details">
-        <summary>Details / 技术详情</summary>
+        <summary>{{ t("common.details") }}</summary>
         <pre>{{ errorDetail }}</pre>
       </details>
-      <p v-if="thinkingSpeaker" class="thinking"><span class="spinner" />{{ thinkingSpeaker }} is thinking... / {{ thinkingSpeaker }} 正在思考……</p>
+      <p v-if="thinkingSpeaker" class="thinking"><span class="spinner" />{{ t("chat.aiThinking", { speaker: safeText(thinkingSpeaker) }) }}</p>
 
       <template v-if="session">
         <section class="ai-roster">
           <article v-for="(participant, index) in session.participants" :key="`${participant.model}-${index}`" class="ai-card">
             <ModelIcon :model="modelMetadata(participant)" :model-id="participant.model" :size="42" />
             <div class="ai-card-body">
-              <h2>{{ modelMetadata(participant).name || participant.model }} <em v-if="modelMetadata(participant).is_custom">Custom</em></h2>
+              <h2>{{ modelMetadata(participant).name || participant.model }} <em v-if="modelMetadata(participant).is_custom">{{ t("common.custom") }}</em></h2>
               <dl>
-                <div><dt>Model / 模型</dt><dd>{{ participant.model }}</dd></div>
-                <div><dt>Persona / 角色</dt><dd>{{ participant.persona_id || participant.persona_type || 'analyst' }}</dd></div>
-                <div><dt>Requested T / 请求温度</dt><dd>{{ Number(participant.temperature ?? 0.7).toFixed(1) }}</dd></div>
-                <div><dt>Actual T / 实际温度</dt><dd>{{ Number(actualTemperature(participant)).toFixed(1) }}</dd></div>
+                <div><dt>{{ t("common.model") }}</dt><dd>{{ participant.model }}</dd></div>
+                <div><dt>{{ t("chat.persona") }}</dt><dd>{{ participant.persona_id || participant.persona_type || 'analyst' }}</dd></div>
+                <div><dt>{{ t("chat.requestedT") }}</dt><dd>{{ Number(participant.temperature ?? 0.7).toFixed(1) }}</dd></div>
+                <div><dt>{{ t("chat.actualT") }}</dt><dd>{{ Number(actualTemperature(participant)).toFixed(1) }}</dd></div>
               </dl>
             </div>
           </article>
@@ -235,19 +249,19 @@ async function sendMessage() {
         <SessionHistory :session="session" :messages="messages" :models="models" group-chat />
 
         <form class="composer" @submit.prevent="sendMessage">
-          <label for="chatroom-message">Message / 消息</label>
+          <label for="chatroom-message">{{ t("chat.message") }}</label>
           <div class="mention-help">
-            <span>You can mention AI participants: @DeepSeek @Kimi @all<br />输入 @ 可以指定AI回复：@DeepSeek @Kimi @all</span>
+          <span>{{ t("chat.mentionHint", { at: "@" }) }}</span>
             <div class="mention-buttons">
               <button v-for="model in models" :key="model.id" type="button" :disabled="isSending" @click="insertMention(mentionLabel(model))">@{{ model.name }}</button>
               <button type="button" :disabled="isSending" @click="insertMention('all')">@All</button>
             </div>
           </div>
-          <textarea id="chatroom-message" v-model="message" placeholder="Write a message to the AI group...&#10;向AI群聊发送消息……" :disabled="isSending" @keydown.ctrl.enter="sendMessage" @keydown.meta.enter="sendMessage" />
+          <textarea id="chatroom-message" v-model="message" :placeholder="t('chat.placeholder')" :disabled="isSending" @keydown.ctrl.enter="sendMessage" @keydown.meta.enter="sendMessage" />
           <div class="composer-footer">
-            <span v-if="isSending">AI participants are responding sequentially...<br />AI参与者正在依次回复……</span>
-            <span v-else>Ctrl/⌘ + Enter to send<br />按Ctrl/⌘ + Enter发送</span>
-            <button type="submit" :disabled="isSending || !message.trim()">{{ isSending ? "Responding... / 回复中……" : "Send / 发送" }}</button>
+            <span v-if="isSending">{{ t("chat.respondingSequentially") }}</span>
+            <span v-else>{{ t("chat.sendHint") }}</span>
+            <button type="submit" :disabled="isSending || !message.trim()">{{ isSending ? t("common.responding") : t("common.send") }}</button>
           </div>
         </form>
       </template>

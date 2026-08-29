@@ -1,17 +1,18 @@
 <script setup>
 import { computed, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
 import { assignModerator, ensureModeratorLast, insertBeforeModerator } from "../utils/participantOrder.js";
 import { filterModels } from "../utils/modelSearch.js";
 import ModelIcon from "./ModelIcon.vue";
 
 const PERSONA_OPTIONS = [
-  { value: "analyst", label: "Analyst / 分析师" },
-  { value: "debater", label: "Debater / 辩论者" },
-  { value: "creative", label: "Creative / 创意者" },
-  { value: "teacher", label: "Teacher / 教授" },
-  { value: "researcher", label: "Researcher / 研究员" },
-  { value: "strategist", label: "Strategist / 战略家" },
-  { value: "moderator", label: "Moderator / 主持人" },
+  { value: "analyst", key: "participant.analyst" },
+  { value: "debater", key: "participant.debater" },
+  { value: "creative", key: "participant.creativePersona" },
+  { value: "teacher", key: "participant.teacher" },
+  { value: "researcher", key: "participant.researcher" },
+  { value: "strategist", key: "participant.strategist" },
+  { value: "moderator", key: "participant.moderator" },
 ];
 
 const participants = defineModel("participants", { required: true });
@@ -20,6 +21,7 @@ const props = defineProps({
   disabled: { type: Boolean, default: false },
   loading: { type: Boolean, default: false },
 });
+const { t } = useI18n();
 
 const draggedModelId = ref("");
 const dragOverIndex = ref(null);
@@ -141,60 +143,60 @@ function clearModelSearch() {
   <section class="participant-field">
     <div class="section-heading">
       <div>
-        <h2>Participants<br /><span>参与者</span></h2>
-        <p>Arrange models and select concise Persona templates.<br />安排模型顺序并选择精简Persona模板。</p>
+        <h2>{{ t("participant.participants") }}</h2>
+        <p>{{ t("participant.description") }}</p>
       </div>
-      <button type="button" class="secondary-button" :disabled="disabled" @click="addParticipant">+ Add seat<br />+ 添加席位</button>
+      <button type="button" class="secondary-button" :disabled="disabled" @click="addParticipant">{{ t("participant.addSeat") }}</button>
     </div>
 
-    <p v-if="loading" class="notice">Loading models...<br />正在加载模型……</p>
+    <p v-if="loading" class="notice">{{ t("participant.loadingModels") }}</p>
 
     <div v-else class="participant-editor">
       <div class="participant-table">
         <div class="participant-header">
-          <span>Speaking Order<br />发言顺序</span>
-          <span>Persona Settings<br />Persona设置</span>
-          <span>AI Model<br />AI模型</span>
+          <span>{{ t("participant.speakingOrder") }}</span>
+          <span>{{ t("participant.personaSettings") }}</span>
+          <span>{{ t("participant.aiModel") }}</span>
         </div>
 
         <article v-for="(participant, index) in participants" :key="index" class="participant-row" :class="{ 'moderator-row': participant.personaType === 'moderator' }">
           <div class="order-cell">
             <span class="order-number">{{ index + 1 }}</span>
-            <span>Speaker {{ index + 1 }}<br />第{{ index + 1 }}位发言</span>
+            <span>{{ t("participant.speakerNumber", { number: index + 1 }) }}</span>
           </div>
 
           <div class="persona-card">
-            <h3>{{ modelById(participant.modelId)?.name || "Unassigned / 未分配" }}</h3>
+            <h3>{{ modelById(participant.modelId)?.name || t("participant.unassigned") }}</h3>
             <label class="persona-field">
-              <span>Persona / 角色模板</span>
+              <span>{{ t("participant.persona") }}</span>
               <select :value="participant.personaType || 'analyst'" :disabled="disabled || participant.personaType === 'moderator'" @change="setPersonaType(index, $event.target.value)">
-                <option v-for="option in PERSONA_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+                <option v-for="option in PERSONA_OPTIONS" :key="option.value" :value="option.value">{{ t(option.key) }}</option>
               </select>
             </label>
             <details class="advanced-settings">
-              <summary>Advanced Settings / 高级设置 <span class="accordion-arrow">▼</span></summary>
+              <summary>{{ t("participant.advancedSettings") }} <span class="accordion-arrow">▼</span></summary>
               <label class="temperature-field">
-                <span>Temperature / 温度</span>
+                <span>{{ t("participant.temperature") }}</span>
                 <span v-if="isTemperatureFixed(participant)" class="temperature-values fixed-temperature-value">
-                  <small>Temperature / 温度：<strong>{{ Number(actualTemperature(participant)).toFixed(1) }}</strong> 🔒</small>
+                  <small>{{ t("participant.temperature") }}: <strong>{{ Number(actualTemperature(participant)).toFixed(1) }}</strong> 🔒</small>
                 </span>
                 <span v-else class="temperature-values">
-                  <small>Requested Temperature / 请求温度：<strong>{{ Number(participant.temperature).toFixed(1) }}</strong></small>
-                  <small>Actual Temperature / 实际温度：<strong>{{ Number(actualTemperature(participant)).toFixed(1) }}</strong></small>
+                  <small>{{ t("participant.requestedTemperature") }}: <strong>{{ Number(participant.temperature).toFixed(1) }}</strong></small>
+                  <small>{{ t("participant.actualTemperature") }}: <strong>{{ Number(actualTemperature(participant)).toFixed(1) }}</strong></small>
                 </span>
                 <template v-if="isTemperatureFixed(participant)">
                   <input :value="actualTemperature(participant)" type="range" min="0" max="1.5" step="0.1" disabled />
-                  <span class="fixed-badge">Fixed by model / 由模型固定</span>
+                  <span class="fixed-badge">{{ t("participant.fixedByModel") }}</span>
                 </template>
                 <template v-else>
                   <input v-model.number="participant.temperature" type="range" :min="temperatureCapability(participant).min" :max="temperatureCapability(participant).max" step="0.1" :disabled="disabled" @wheel.prevent="adjustTemperature(participant, $event)" />
-                  <span class="range-labels"><small>{{ Number(temperatureCapability(participant).min ?? 0).toFixed(1) }}<br />Precise / 精确</small><small>{{ Number(temperatureCapability(participant).default ?? 0.7).toFixed(1) }}<br />Balanced / 平衡</small><small>{{ Number(temperatureCapability(participant).max ?? 1.5).toFixed(1) }}<br />Creative / 创意</small></span>
+                  <span class="range-labels"><small>{{ Number(temperatureCapability(participant).min ?? 0).toFixed(1) }}<br />{{ t("participant.precise") }}</small><small>{{ Number(temperatureCapability(participant).default ?? 0.7).toFixed(1) }}<br />{{ t("participant.balanced") }}</small><small>{{ Number(temperatureCapability(participant).max ?? 1.5).toFixed(1) }}<br />{{ t("participant.creative") }}</small></span>
                 </template>
               </label>
               <label class="prompt-field">
-                <span>System Prompt<br />系统提示词</span>
-                <small>Override or add extra instructions to this AI persona.<br />覆盖或补充此AI角色的指令。</small>
-                <textarea v-model="participant.customInstruction" maxlength="500" :disabled="disabled" placeholder="Optional custom instructions...&#10;可选的自定义指令……" />
+                <span>{{ t("participant.systemPrompt") }}</span>
+                <small>{{ t("participant.customInstructionHelp") }}</small>
+                <textarea v-model="participant.customInstruction" maxlength="500" :disabled="disabled" :placeholder="t('participant.customInstructionPlaceholder')" />
               </label>
             </details>
           </div>
@@ -202,41 +204,41 @@ function clearModelSearch() {
           <div class="model-dropzone" :class="{ 'is-over': dragOverIndex === index, 'has-model': participant.modelId }" @dragenter.prevent="dragOverIndex = index" @dragover.prevent="dragOverIndex = index" @dragleave="dragOverIndex = null" @drop.prevent="dropModel(index)">
             <div v-if="participant.modelId" class="assigned-model">
               <ModelIcon :model="modelById(participant.modelId)" :model-id="participant.modelId" :size="34" />
-              <span><strong>{{ modelById(participant.modelId)?.name }}</strong><small>Model / 模型：{{ participant.modelId }}</small></span>
-              <button type="button" aria-label="Remove model / 移除模型" :disabled="disabled" @click="removeModel(index)">×</button>
+              <span><strong>{{ modelById(participant.modelId)?.name }}</strong><small>{{ t("common.model") }}: {{ participant.modelId }}</small></span>
+              <button type="button" :aria-label="t('participant.removeModel')" :disabled="disabled" @click="removeModel(index)">×</button>
             </div>
-            <span v-else class="drop-hint">Drop a model here<br />拖入模型</span>
+            <span v-else class="drop-hint">{{ t("participant.dropModel") }}</span>
           </div>
 
-          <button type="button" class="remove-row" aria-label="Delete seat / 删除席位" :disabled="disabled || participants.length === 1 || participant.personaType === 'moderator'" @click="removeParticipant(index)">×</button>
+          <button type="button" class="remove-row" :aria-label="t('participant.deleteSeat')" :disabled="disabled || participants.length === 1 || participant.personaType === 'moderator'" @click="removeParticipant(index)">×</button>
         </article>
       </div>
 
       <aside class="model-library">
         <div class="library-heading">
-          <strong>Model Library<br />模型库</strong>
-          <small>Drag models into a seat.<br />将模型拖入席位。</small>
+          <strong>{{ t("participant.modelLibrary") }}</strong>
+          <small>{{ t("participant.dragHint") }}</small>
           <label class="model-search">
             <span class="search-icon">⌕</span>
             <input
               v-model="modelSearch"
               type="search"
-              placeholder="Search Models... / 搜索模型……"
+              :placeholder="t('participant.searchModels')"
               autocomplete="off"
             />
             <button
               v-if="modelSearch"
               type="button"
-              aria-label="Clear model search / 清空模型搜索"
+              :aria-label="t('participant.clearSearch')"
               @click="clearModelSearch"
             >
               ×
             </button>
           </label>
         </div>
-        <p v-if="!filteredModels.length" class="no-models">No models found<br />没有找到模型</p>
+        <p v-if="!filteredModels.length" class="no-models">{{ t("participant.noModels") }}</p>
         <div v-for="model in filteredModels" :key="model.id" class="draggable-model" :class="{ 'is-assigned': assignedModelIds.has(model.id) }" :draggable="!disabled" @click="assignModelToFirstAvailableSeat(model.id)" @dragstart="startDragging(model.id)" @dragend="stopDragging">
-          <span class="drag-handle">⋮⋮</span><ModelIcon :model="model" :size="32" /><span><strong>{{ model.name }} <em v-if="model.is_custom">Custom</em></strong><small>{{ model.description }}</small></span>
+          <span class="drag-handle">⋮⋮</span><ModelIcon :model="model" :size="32" /><span><strong>{{ model.name }} <em v-if="model.is_custom">{{ t("common.custom") }}</em></strong><small>{{ model.description }}</small></span>
         </div>
       </aside>
     </div>

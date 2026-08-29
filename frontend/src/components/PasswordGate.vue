@@ -1,8 +1,10 @@
 <script setup>
 import { ref } from "vue";
+import { useI18n } from "vue-i18n";
 import { APP_PASSWORD } from "../config.js";
 
 const emit = defineEmits(["verified"]);
+const { t } = useI18n();
 const password = ref("");
 const hasError = ref(false);
 
@@ -22,24 +24,24 @@ function verifyPassword() {
   <main class="gate-page">
     <form class="gate-card" @submit.prevent="verifyPassword">
       <header>
-        <h1>AI Roundtable</h1>
-        <p>Private Beta Access<br /><span>内测访问</span></p>
+        <h1>{{ t("common.appName") }}</h1>
+        <p>{{ t("auth.accessTitle") }}</p>
       </header>
 
-      <label for="access-password">Access Password<br /><span>访问密码</span></label>
+      <label for="access-password">{{ t("auth.accessPassword") }}</label>
       <input
         id="access-password"
         v-model="password"
         type="password"
         autocomplete="current-password"
         autofocus
-        placeholder="Enter access password / 输入访问密码"
+        :placeholder="t('auth.accessPlaceholder')"
         :aria-invalid="hasError"
         @input="hasError = false"
       />
-      <p v-if="hasError" class="gate-error" role="alert">Incorrect password / 密码错误</p>
+      <p v-if="hasError" class="gate-error" role="alert">{{ t("auth.incorrectPassword") }}</p>
 
-      <button type="submit">Enter / 进入</button>
+      <button type="submit">{{ t("auth.enter") }}</button>
     </form>
   </main>
 </template>

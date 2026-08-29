@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
 import { apiRequest } from "../utils/api.js";
 import ModelIcon from "./ModelIcon.vue";
 
@@ -8,6 +9,7 @@ const props = defineProps({
   models: { type: Array, default: () => [] },
 });
 const emit = defineEmits(["back", "logout", "models-updated"]);
+const { t } = useI18n();
 
 const providers = computed(() => props.models.map((model) => ({
   id: model.id,
@@ -34,7 +36,7 @@ const memoryForm = reactive({
 });
 
 const memoryAgentOptions = computed(() => [
-  { id: "global", name: "All Agents / 全部 AI" },
+  { id: "global", name: t("account.allAgents") },
   ...providers.value.map((provider) => ({ id: provider.name, name: provider.name })),
 ]);
 
@@ -54,7 +56,7 @@ async function loadKeys() {
     const keys = await apiRequest("/api/api-keys");
     savedKeys.value = Object.fromEntries(keys.map((key) => [key.provider, key]));
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "Failed to load API keys.";
+    errorMessage.value = error instanceof Error ? error.message : t("account.loadKeysFailed");
   }
 }
 
@@ -87,7 +89,7 @@ async function loadCustomModels() {
   try {
     customModels.value = await apiRequest("/api/custom-models");
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "Failed to load custom models.";
+    errorMessage.value = error instanceof Error ? error.message : t("account.loadCustomModelsFailed");
   }
 }
 
@@ -95,14 +97,14 @@ async function loadMemories() {
   try {
     memories.value = await apiRequest("/api/memory");
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "Failed to load memories.";
+    errorMessage.value = error instanceof Error ? error.message : t("account.loadMemoriesFailed");
   }
 }
 
 async function saveKey(provider) {
   const apiKey = (inputs[provider] || "").trim();
   if (!apiKey) {
-    errorMessage.value = "Enter an API key before saving.\n保存前请输入 API Key。";
+    errorMessage.value = t("account.enterApiKey");
     return;
   }
   busyProvider.value = provider;
@@ -115,10 +117,10 @@ async function saveKey(provider) {
       body: JSON.stringify({ provider, api_key: apiKey }),
     });
     inputs[provider] = "";
-    statusMessage.value = "API key saved.\nAPI Key 已保存。";
+    statusMessage.value = t("account.keySaved");
     await loadKeys();
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "Failed to save API key.";
+    errorMessage.value = error instanceof Error ? error.message : t("account.saveKeyFailed");
   } finally {
     busyProvider.value = "";
   }
@@ -130,10 +132,10 @@ async function removeKey(provider) {
   statusMessage.value = "";
   try {
     await apiRequest(`/api/api-keys/${provider}`, { method: "DELETE" });
-    statusMessage.value = "API key deleted.\nAPI Key 已删除。";
+    statusMessage.value = t("account.keyDeleted");
     await loadKeys();
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "Failed to delete API key.";
+    errorMessage.value = error instanceof Error ? error.message : t("account.deleteKeyFailed");
   } finally {
     busyProvider.value = "";
   }
@@ -196,20 +198,20 @@ async function saveCustomModel() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(customPayload(false)),
       });
-      statusMessage.value = "Custom model updated.\n自定义模型已更新。";
+      statusMessage.value = t("account.customModelUpdated");
     } else {
       await apiRequest("/api/custom-models", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(customPayload(true)),
       });
-      statusMessage.value = "Custom model saved.\n自定义模型已保存。";
+      statusMessage.value = t("account.customModelSaved");
     }
     resetCustomForm();
     await loadCustomModels();
     emit("models-updated");
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "Failed to save custom model.";
+    errorMessage.value = error instanceof Error ? error.message : t("account.saveCustomModelFailed");
   } finally {
     customBusy.value = "";
   }
@@ -228,31 +230,31 @@ async function testCustomModel(model = null) {
           body: JSON.stringify(customPayload(true)),
         });
     if (result.success) {
-      statusMessage.value = "Connection test passed.\n连接测试通过。";
+      statusMessage.value = t("account.connectionPassed");
     } else {
       errorMessage.value = `${result.message}${result.technical_detail ? `\n${result.technical_detail}` : ""}`;
     }
     await loadCustomModels();
     emit("models-updated");
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "Connection test failed.";
+    errorMessage.value = error instanceof Error ? error.message : t("account.connectionFailed");
   } finally {
     customBusy.value = "";
   }
 }
 
 async function deleteCustomModel(model) {
-  if (!window.confirm(`Delete ${model.display_name}?\n删除 ${model.display_name}？`)) return;
+  if (!window.confirm(t("account.deleteCustomConfirm", { name: model.display_name }))) return;
   customBusy.value = `delete-${model.id}`;
   errorMessage.value = "";
   statusMessage.value = "";
   try {
     await apiRequest(`/api/custom-models/${model.id}`, { method: "DELETE" });
-    statusMessage.value = "Custom model deleted.\n自定义模型已删除。";
+    statusMessage.value = t("account.customModelDeleted");
     await loadCustomModels();
     emit("models-updated");
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "Failed to delete custom model.";
+    errorMessage.value = error instanceof Error ? error.message : t("account.deleteCustomModelFailed");
   } finally {
     customBusy.value = "";
   }
@@ -261,7 +263,7 @@ async function deleteCustomModel(model) {
 async function saveMemory() {
   const content = memoryForm.content.trim();
   if (!content) {
-    errorMessage.value = "Enter memory content before saving.\n保存前请输入记忆内容。";
+    errorMessage.value = t("account.enterMemory");
     return;
   }
   memoryBusy.value = "save";
@@ -278,10 +280,10 @@ async function saveMemory() {
       }),
     });
     memoryForm.content = "";
-    statusMessage.value = "Memory saved.\n记忆已保存。";
+    statusMessage.value = t("account.memorySaved");
     await loadMemories();
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "Failed to save memory.";
+    errorMessage.value = error instanceof Error ? error.message : t("account.saveMemoryFailed");
   } finally {
     memoryBusy.value = "";
   }
@@ -293,10 +295,10 @@ async function deleteMemory(memory) {
   statusMessage.value = "";
   try {
     await apiRequest(`/api/memory/${memory.id}`, { method: "DELETE" });
-    statusMessage.value = "Memory deleted.\n记忆已删除。";
+    statusMessage.value = t("account.memoryDeleted");
     await loadMemories();
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "Failed to delete memory.";
+    errorMessage.value = error instanceof Error ? error.message : t("account.deleteMemoryFailed");
   } finally {
     memoryBusy.value = "";
   }
@@ -310,22 +312,21 @@ onMounted(async () => {
 <template>
   <main class="account-page">
     <section class="account-card">
-      <button class="back" @click="$emit('back')">Back / 返回</button>
-      <span class="eyebrow">ACCOUNT / 账户</span>
+      <button class="back" @click="$emit('back')">{{ t("common.back") }}</button>
+      <span class="eyebrow">{{ t("account.account") }}</span>
       <h1>{{ user.username }}</h1>
       <dl>
-        <div><dt>User ID / 用户 ID</dt><dd>{{ user.id }}</dd></div>
-        <div v-if="user.email"><dt>Email / 邮箱</dt><dd>{{ user.email }}</dd></div>
+        <div><dt>{{ t("account.userId") }}</dt><dd>{{ user.id }}</dd></div>
+        <div v-if="user.email"><dt>{{ t("account.email") }}</dt><dd>{{ user.email }}</dd></div>
       </dl>
 
       <section class="keys-section">
         <header>
-          <h2>AI Provider API Keys</h2>
-          <p>AI 服务商 API Key</p>
+          <h2>{{ t("account.apiKeys") }}</h2>
+          <p>{{ t("account.apiKeysSubtitle") }}</p>
         </header>
         <p class="security-note">
-          Keys are encrypted and never displayed in full.<br />
-          Key 会加密保存，页面不会显示完整内容。
+          {{ t("account.securityNote") }}
         </p>
 
         <article v-for="provider in providers" :key="provider.id" class="provider-row">
@@ -334,25 +335,25 @@ onMounted(async () => {
               <ModelIcon :model-id="provider.id" :name="provider.name" :size="32" />
               <div>
                 <strong>{{ provider.name }}</strong>
-              <small>Provider: {{ provider.provider }}</small>
+              <small>{{ t("common.provider") }}: {{ provider.provider }}</small>
               <small>
-                {{ provider.requiresUserKey ? "User API key recommended / 建议配置用户 API Key" : "Server fallback available / 可使用服务器默认 Key" }}
+                {{ provider.requiresUserKey ? t("account.userKeyRecommended") : t("account.serverFallbackAvailable") }}
               </small>
               </div>
             </div>
             <span v-if="savedKeys[provider.id]">{{ savedKeys[provider.id].masked_key }}</span>
-            <span v-else>Not configured / 未配置</span>
+            <span v-else>{{ t("common.notConfigured") }}</span>
           </div>
           <div class="key-controls">
             <input
               v-model="inputs[provider.id]"
               type="password"
               autocomplete="off"
-              :placeholder="`Enter ${provider.name} API Key`"
+              :placeholder="t('account.apiKeyPlaceholder', { provider: provider.name })"
               @keyup.enter="saveKey(provider.id)"
             />
             <button :disabled="busyProvider === provider.id" @click="saveKey(provider.id)">
-              Save / 保存
+              {{ t("common.save") }}
             </button>
             <button
               v-if="savedKeys[provider.id]"
@@ -360,7 +361,7 @@ onMounted(async () => {
               :disabled="busyProvider === provider.id"
               @click="removeKey(provider.id)"
             >
-              Delete / 删除
+              {{ t("common.delete") }}
             </button>
           </div>
         </article>
@@ -371,13 +372,13 @@ onMounted(async () => {
 
       <section class="memory-section">
         <header>
-          <h2>Memory Management / 记忆管理</h2>
-          <p>Manually add short memories that can be injected into future AI calls.<br />手动添加简短记忆，用于之后的 AI 调用上下文。</p>
+          <h2>{{ t("account.memoryManagement") }}</h2>
+          <p>{{ t("account.memorySubtitle") }}</p>
         </header>
 
         <form class="memory-form" @submit.prevent="saveMemory">
           <label>
-            Agent / AI
+            {{ t("account.agent") }}
             <select v-model="memoryForm.agent_name">
               <option v-for="option in memoryAgentOptions" :key="option.id" :value="option.id">
                 {{ option.name }}
@@ -385,23 +386,23 @@ onMounted(async () => {
             </select>
           </label>
           <label>
-            Type / 类型
+            {{ t("account.type") }}
             <select v-model="memoryForm.memory_type">
-              <option value="preference">Preference / 偏好</option>
-              <option value="project">Project / 项目</option>
-              <option value="instruction">Instruction / 指令</option>
-              <option value="fact">Fact / 事实</option>
+              <option value="preference">{{ t("account.preference") }}</option>
+              <option value="project">{{ t("account.project") }}</option>
+              <option value="instruction">{{ t("account.instruction") }}</option>
+              <option value="fact">{{ t("account.fact") }}</option>
             </select>
           </label>
           <label class="memory-content">
-            Memory / 记忆内容
+            {{ t("account.memory") }}
             <textarea
               v-model="memoryForm.content"
               maxlength="1000"
-              placeholder="Example: Prefer concise deployment steps. / 例如：部署步骤尽量简洁。"
+              :placeholder="t('account.memoryPlaceholder')"
             />
           </label>
-          <button type="submit" :disabled="memoryBusy === 'save'">Save Memory / 保存记忆</button>
+          <button type="submit" :disabled="memoryBusy === 'save'">{{ t("account.saveMemory") }}</button>
         </form>
 
         <div class="memory-list">
@@ -417,51 +418,51 @@ onMounted(async () => {
               :disabled="memoryBusy === `delete-${memory.id}`"
               @click="deleteMemory(memory)"
             >
-              Delete / 删除
+              {{ t("common.delete") }}
             </button>
           </article>
-          <p v-if="!memories.length" class="empty-custom">No memories yet.<br />还没有记忆。</p>
+          <p v-if="!memories.length" class="empty-custom">{{ t("account.noMemories") }}</p>
         </div>
       </section>
 
       <section class="custom-section">
         <header class="custom-header">
           <div>
-            <h2>My Models / 我的模型</h2>
-            <p>OpenAI-compatible custom endpoints saved only for your account.<br />只保存在你账号下的 OpenAI 兼容自定义模型。</p>
+            <h2>{{ t("account.myModels") }}</h2>
+            <p>{{ t("account.myModelsSubtitle") }}</p>
           </div>
           <button type="button" @click="showCustomForm = !showCustomForm">
-            {{ showCustomForm ? "Close / 关闭" : "+ Add Custom Model / 添加自定义模型" }}
+            {{ showCustomForm ? t("common.close") : t("account.addCustomModel") }}
           </button>
         </header>
 
         <form v-if="showCustomForm" class="custom-form" @submit.prevent="saveCustomModel">
-          <h3>{{ editingCustomId ? "Edit Custom Model / 编辑自定义模型" : "Add Custom Model / 添加自定义模型" }}</h3>
-          <label>Model Name / 模型名称 *<input v-model="customForm.display_name" required placeholder="My Llama" /></label>
-          <label>Protocol / 协议<select disabled><option>OpenAI Compatible</option></select></label>
-          <label>Base URL *<input v-model="customForm.base_url" required placeholder="https://api.example.com/v1" /></label>
-          <label>Model ID *<input v-model="customForm.model_id" required placeholder="llama-3.1-70b" /></label>
+          <h3>{{ editingCustomId ? t("account.editCustomModel") : t("account.addCustomModelTitle") }}</h3>
+          <label>{{ t("account.modelName") }} *<input v-model="customForm.display_name" required placeholder="My Llama" /></label>
+          <label>{{ t("account.protocol") }}<select disabled><option>OpenAI Compatible</option></select></label>
+          <label>{{ t("common.baseUrl") }} *<input v-model="customForm.base_url" required placeholder="https://api.example.com/v1" /></label>
+          <label>{{ t("common.modelId") }} *<input v-model="customForm.model_id" required placeholder="llama-3.1-70b" /></label>
           <label>
-            API Key {{ editingCustomId ? "/ 留空则保留当前 Key" : "*" }}
+            {{ t("common.apiKey") }} {{ editingCustomId ? `(${t("account.retainKey")})` : "*" }}
             <input v-model="customForm.api_key" :required="!editingCustomId && !customForm.no_api_key_required" type="password" autocomplete="off" placeholder="sk-..." />
           </label>
-          <label class="check"><input v-model="customForm.no_api_key_required" type="checkbox" /> No API Key Required / 不需要 API Key</label>
-          <label>Description / 描述<textarea v-model="customForm.description" placeholder="Optional description... / 可选描述……" /></label>
-          <label>Icon Emoji / 图标 Emoji<input v-model="customForm.icon_value" maxlength="4" placeholder="🤖" @input="customForm.icon_type = customForm.icon_value ? 'emoji' : 'initial'" /></label>
+          <label class="check"><input v-model="customForm.no_api_key_required" type="checkbox" /> {{ t("account.noApiKeyRequired") }}</label>
+          <label>{{ t("common.description") }}<textarea v-model="customForm.description" :placeholder="t('common.description')" /></label>
+          <label>{{ t("account.iconEmoji") }}<input v-model="customForm.icon_value" maxlength="4" placeholder="🤖" @input="customForm.icon_type = customForm.icon_value ? 'emoji' : 'initial'" /></label>
 
           <details class="advanced-custom">
-            <summary>Advanced Settings / 高级设置</summary>
-            <label class="check"><input v-model="customForm.supports_streaming" type="checkbox" /> Supports Streaming / 支持流式</label>
-            <label class="check"><input v-model="customForm.supports_system_prompt" type="checkbox" /> Supports System Prompt / 支持 system prompt</label>
-            <label>Temperature Mode / 温度模式<select v-model="customForm.temperature_mode"><option value="configurable">Configurable / 可配置</option><option value="fixed">Fixed / 固定</option><option value="omit">Omit / 不发送</option></select></label>
-            <label>Default Temperature / 默认温度<input v-model.number="customForm.temperature_value" type="number" min="0" max="2" step="0.1" /></label>
-            <label>Token Parameter / Token参数<select v-model="customForm.token_parameter"><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option><option value="omit">omit / 不发送</option></select></label>
+            <summary>{{ t("participant.advancedSettings") }}</summary>
+            <label class="check"><input v-model="customForm.supports_streaming" type="checkbox" /> {{ t("account.supportsStreaming") }}</label>
+            <label class="check"><input v-model="customForm.supports_system_prompt" type="checkbox" /> {{ t("account.supportsSystemPrompt") }}</label>
+            <label>{{ t("account.temperatureMode") }}<select v-model="customForm.temperature_mode"><option value="configurable">{{ t("account.configurable") }}</option><option value="fixed">{{ t("account.fixed") }}</option><option value="omit">{{ t("account.omit") }}</option></select></label>
+            <label>{{ t("account.defaultTemperature") }}<input v-model.number="customForm.temperature_value" type="number" min="0" max="2" step="0.1" /></label>
+            <label>{{ t("account.tokenParameter") }}<select v-model="customForm.token_parameter"><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option><option value="omit">{{ t("account.omit") }}</option></select></label>
           </details>
 
           <div class="custom-actions">
-            <button type="button" :disabled="customBusy" @click="testCustomModel()">Test Connection / 测试连接</button>
-            <button type="submit" :disabled="customBusy">{{ editingCustomId ? "Save Changes / 保存修改" : "Save Model / 保存模型" }}</button>
-            <button type="button" class="delete" @click="resetCustomForm">Cancel / 取消</button>
+            <button type="button" :disabled="customBusy" @click="testCustomModel()">{{ t("account.testConnection") }}</button>
+            <button type="submit" :disabled="customBusy">{{ editingCustomId ? t("account.saveChanges") : t("account.saveModel") }}</button>
+            <button type="button" class="delete" @click="resetCustomForm">{{ t("common.cancel") }}</button>
           </div>
         </form>
 
@@ -470,27 +471,27 @@ onMounted(async () => {
             <div class="custom-title">
               <span class="custom-avatar">{{ model.icon_type === "emoji" && model.icon_value ? model.icon_value : model.display_name.charAt(0).toUpperCase() }}</span>
               <div>
-                <strong>{{ model.display_name }} <em>Custom</em></strong>
+                <strong>{{ model.display_name }} <em>{{ t("common.custom") }}</em></strong>
                 <small>OpenAI Compatible · {{ model.model_id }}</small>
               </div>
             </div>
-            <p>{{ model.description || "No description / 暂无描述" }}</p>
+            <p>{{ model.description || t("common.noDescription") }}</p>
             <dl>
-              <div><dt>Endpoint</dt><dd>{{ model.base_url }}</dd></div>
-              <div><dt>Key</dt><dd>{{ model.masked_key || "No key / 无 Key" }}</dd></div>
-              <div><dt>Status</dt><dd>{{ model.last_test_status || "untested" }}</dd></div>
+              <div><dt>{{ t("common.endpoint") }}</dt><dd>{{ model.base_url }}</dd></div>
+              <div><dt>{{ t("common.key") }}</dt><dd>{{ model.masked_key || t("common.noKey") }}</dd></div>
+              <div><dt>{{ t("common.status") }}</dt><dd>{{ model.last_test_status || t("common.untested") }}</dd></div>
             </dl>
             <div class="custom-actions">
-              <button type="button" :disabled="customBusy" @click="testCustomModel(model)">Test / 测试</button>
-              <button type="button" class="secondary" @click="editCustomModel(model)">Edit / 编辑</button>
-              <button type="button" class="delete" :disabled="customBusy" @click="deleteCustomModel(model)">Delete / 删除</button>
+              <button type="button" :disabled="customBusy" @click="testCustomModel(model)">{{ t("common.test") }}</button>
+              <button type="button" class="secondary" @click="editCustomModel(model)">{{ t("common.edit") }}</button>
+              <button type="button" class="delete" :disabled="customBusy" @click="deleteCustomModel(model)">{{ t("common.delete") }}</button>
             </div>
           </article>
-          <p v-if="!customModels.length" class="empty-custom">No custom models yet.<br />还没有自定义模型。</p>
+          <p v-if="!customModels.length" class="empty-custom">{{ t("account.noCustomModels") }}</p>
         </div>
       </section>
 
-      <button class="logout" @click="$emit('logout')">Logout / 退出登录</button>
+      <button class="logout" @click="$emit('logout')">{{ t("account.logout") }}</button>
     </section>
   </main>
 </template>

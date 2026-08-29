@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
 import ChatWindow from "./ChatWindow.vue";
 import SessionHistory from "./SessionHistory.vue";
 import { apiFetch } from "../utils/api.js";
@@ -16,6 +17,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(["summary-retried"]);
+const { t } = useI18n();
 
 const showHistory = ref(false);
 const historyData = ref(null);
@@ -92,13 +94,13 @@ async function loadHistory() {
     const response = await apiFetch(`/api/session/${props.discussionId}`);
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(text || `Request failed: ${response.status}`);
+      throw new Error(text || `${t("common.requestFailed")}: ${response.status}`);
     }
     historyData.value = await response.json();
   } catch (error) {
     historyError.value = error instanceof Error
       ? error.message
-      : "Failed to load session history.\n加载会话历史失败。";
+      : t("discussion.failedLoadHistory");
   } finally {
     historyLoading.value = false;
   }
@@ -138,7 +140,7 @@ async function responseError(response) {
     }
     return data.message || text;
   } catch {
-    return text || `Request failed: ${response.status}`;
+    return text || `${t("common.requestFailed")}: ${response.status}`;
   }
 }
 
@@ -162,7 +164,7 @@ async function retrySummary(turn, index) {
   } catch (error) {
     retrySummaryError.value = error instanceof Error
       ? error.message
-      : "Failed to retry round summary.\n重试总结失败。";
+      : t("discussion.failedRetrySummary");
   } finally {
     retryingSummaryKey.value = "";
   }
@@ -170,12 +172,12 @@ async function retrySummary(turn, index) {
 
 function statusLabel(status) {
   const labels = {
-    pending: "Pending\n等待中",
-    generating: "Thinking...\n正在思考……",
-    thinking: "Thinking...\n正在思考……",
-    completed: "Completed\n已完成",
-    failed: "Failed\n失败",
-    timed_out: "Timed out\n已超时",
+    pending: t("common.pending"),
+    generating: t("common.thinking"),
+    thinking: t("common.thinking"),
+    completed: t("common.completed"),
+    failed: t("common.failed"),
+    timed_out: t("common.timedOut"),
   };
   return labels[status] || status;
 }
@@ -185,23 +187,22 @@ function statusLabel(status) {
   <section v-if="visible" ref="resultsPanel" class="panel results">
     <div class="results-heading">
       <div>
-        <h2>Discussion<br /><span>讨论内容</span></h2>
-        <p v-if="sessionId" class="discussion-id">Session ID / 会话ID：{{ sessionId }}</p>
-        <p v-if="discussionId" class="discussion-id">Discussion ID / 讨论ID：{{ discussionId }}</p>
+        <h2>{{ t("discussion.resultTitle") }}</h2>
+        <p v-if="sessionId" class="discussion-id">{{ t("common.sessionId") }}: {{ sessionId }}</p>
+        <p v-if="discussionId" class="discussion-id">{{ t("common.discussionId") }}: {{ discussionId }}</p>
       </div>
-      <span v-if="isRunning" class="live-badge">Live / 实时</span>
+      <span v-if="isRunning" class="live-badge">{{ t("common.live") }}</span>
     </div>
 
     <div v-if="discussionId && !isRunning" class="history-actions">
-      <button type="button" @click="viewHistory">View History<br /><span>查看历史</span></button>
-      <button type="button" class="continue-button" @click="openChat">Continue Discussion<br /><span>继续讨论</span></button>
+      <button type="button" @click="viewHistory">{{ t("discussion.viewHistory") }}</button>
+      <button type="button" class="continue-button" @click="openChat">{{ t("discussion.continueDiscussion") }}</button>
     </div>
 
-    <p v-if="historyLoading" class="history-state">Loading session history...<br />正在加载会话历史……</p>
+    <p v-if="historyLoading" class="history-state">{{ t("discussion.loadingHistory") }}</p>
     <p v-if="historyError" class="history-error">{{ historyError }}</p>
     <p v-if="moderatorFailed" class="summary-warning">
-      Discussion turns completed. Round summary unavailable because moderator failed.<br />
-      AI发言已完成，但主持人总结失败，当前轮总结暂不可用。
+      {{ t("discussion.moderatorFailedNotice") }}
     </p>
     <p v-if="retrySummaryError" class="history-error">{{ retrySummaryError }}</p>
     <SessionHistory v-if="showHistory && historyData" :session="historyData.session" :messages="historyData.messages" :models="models" />
@@ -217,19 +218,19 @@ function statusLabel(status) {
       }"
     >
       <div v-if="isSummaryTurn(turn)" class="turn-header summary-header">
-        <strong>Round {{ turn.round_number }} Summary<br /><small>第{{ turn.round_number }}轮会议总结</small></strong>
-        <span>Moderator / 主持人：{{ turn.speaker }}<br />{{ statusLabel(turn.status) }}</span>
+        <strong>{{ t("discussion.summaryTitle", { round: turn.round_number }) }}</strong>
+        <span>{{ t("discussion.moderator") }}: {{ turn.speaker }}<br />{{ statusLabel(turn.status) }}</span>
       </div>
-      <div v-else class="turn-header"><strong>{{ turn.speaker }}</strong><span>Round {{ turn.round_number }} / 第{{ turn.round_number }}轮 · {{ statusLabel(turn.status) }}</span></div>
+      <div v-else class="turn-header"><strong>{{ turn.speaker }}</strong><span>{{ t("discussion.turnTitle", { round: turn.round_number }) }} · {{ statusLabel(turn.status) }}</span></div>
       <div v-if="['pending', 'generating', 'thinking'].includes(turn.status) && !turn.message?.content" class="thinking-content">
         <span class="spinner" />
-        <span>Thinking...<br />正在思考……</span>
+        <span>{{ t("common.thinking") }}</span>
       </div>
       <p v-else-if="turn.message">{{ turn.message.content }}</p>
-      <p v-if="turn.truncated || turn.message?.truncated" class="truncated-notice">回答达到长度限制，已停止生成</p>
+      <p v-if="turn.truncated || turn.message?.truncated" class="truncated-notice">{{ t("discussion.truncated") }}</p>
       <p v-else-if="turn.error" class="turn-error">{{ turn.error }}</p>
       <details v-if="turn.error_detail" class="technical-details">
-        <summary>Details / 技术详情</summary>
+        <summary>{{ t("common.details") }}</summary>
         <pre>{{ turn.error_detail }}</pre>
       </details>
       <button
@@ -239,13 +240,12 @@ function statusLabel(status) {
         :disabled="Boolean(retryingSummaryKey)"
         @click="retrySummary(turn, index)"
       >
-        {{ retryingSummaryKey === turnKey(turn, index) ? "Retrying... / 正在重试……" : "Retry Summary / 重试总结" }}
+        {{ retryingSummaryKey === turnKey(turn, index) ? t("discussion.retryingSummary") : t("discussion.retrySummary") }}
       </button>
     </article>
 
     <p v-if="!isRunning && turns.length > 0" class="completed-message">
-      Discussion completed. Received {{ turns.length }} of {{ expectedTurnCount }} expected turns.<br />
-      讨论已完成，共收到{{ turns.length }}条回复，预期{{ expectedTurnCount }}条。
+      {{ t("discussion.completedCount", { received: turns.length, expected: expectedTurnCount }) }}
     </p>
   </section>
 </template>

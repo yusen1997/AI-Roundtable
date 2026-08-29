@@ -1,4 +1,5 @@
 <script setup>
+import { useI18n } from "vue-i18n";
 import ModelIcon from "./ModelIcon.vue";
 
 const props = defineProps({
@@ -7,12 +8,13 @@ const props = defineProps({
   models: { type: Array, default: () => [] },
   groupChat: { type: Boolean, default: false },
 });
+const { t } = useI18n();
 
 function modeLabel(mode) {
   const labels = {
-    structured: "Structured Discussion / 结构化讨论",
-    open_chat: "Open Conversation / 自由交流",
-    simulation: "Simulation / 模拟模式",
+    structured: t("mode.structured"),
+    open_chat: t("mode.openConversation"),
+    simulation: t("mode.simulation"),
   };
   return labels[mode] || mode;
 }
@@ -60,21 +62,21 @@ function timestampLabel(timestamp) {
   <section class="history-panel">
     <header>
       <div>
-        <span class="eyebrow">SESSION HISTORY / 会话历史</span>
+        <span class="eyebrow">{{ t("history.title") }}</span>
         <h3>{{ session.title }}</h3>
       </div>
       <span class="mode-badge">{{ modeLabel(session.mode) }}</span>
     </header>
 
     <div class="participants">
-      <strong>Participants / 参与者</strong>
+      <strong>{{ t("history.participants") }}</strong>
       <div class="participant-list">
         <span v-for="(participant, index) in session.participants" :key="`${participantName(participant)}-${index}`">
           <ModelIcon :model="modelById(participantName(participant))" :model-id="participantName(participant)" :size="24" />
           {{ modelById(participantName(participant))?.name || participantName(participant) }}
           <small>
-            Requested T {{ requestedTemperature(participant) }} / 请求温度
-            · Actual T {{ actualTemperature(participant) }} / 实际温度
+            {{ t("chat.requestedT") }} {{ requestedTemperature(participant) }}
+            · {{ t("chat.actualT") }} {{ actualTemperature(participant) }}
           </small>
         </span>
       </div>
@@ -90,18 +92,18 @@ function timestampLabel(timestamp) {
               :name="message.speaker"
               :size="24"
             />
-            {{ message.message_type === 'summary' ? `${message.speaker} · Moderator Summary / 主持人总结` : message.speaker === 'user' ? 'You / 你' : message.speaker }}
+            {{ message.message_type === 'summary' ? `${message.speaker} · ${t("discussion.moderator")}` : message.speaker === 'user' ? t("chat.yourMessage") : message.speaker }}
           </strong>
-          <span v-if="message.message_type === 'summary'">Summary / 总结</span>
+          <span v-if="message.message_type === 'summary'">{{ t("discussion.summaryTitle", { round: message.round_number ?? "" }) }}</span>
           <span v-else-if="groupChat">{{ timestampLabel(message.timestamp) }}</span>
           <span v-else-if="session.mode === 'structured' && message.round_number !== null && message.round_number !== undefined">
-            Round {{ message.round_number }} / 第{{ message.round_number }}轮
+            {{ t("discussion.turnTitle", { round: message.round_number }) }}
           </span>
-          <span v-else-if="session.mode === 'open_chat'">Chat message / 自由交流</span>
-          <span v-else>{{ message.message_type || 'Message' }}</span>
+          <span v-else-if="session.mode === 'open_chat'">{{ t("history.chatMessage") }}</span>
+          <span v-else>{{ message.message_type || t("chat.message") }}</span>
         </div>
         <p>{{ message.content }}</p>
-        <p v-if="message.truncated" class="truncated-notice">回答达到长度限制，已停止生成</p>
+        <p v-if="message.truncated" class="truncated-notice">{{ t("discussion.truncated") }}</p>
       </article>
     </div>
   </section>

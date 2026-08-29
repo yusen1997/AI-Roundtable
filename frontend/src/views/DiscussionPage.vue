@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { useI18n } from "vue-i18n";
 import DiscussionResult from "../components/DiscussionResult.vue";
 import DiscussionSettings from "../components/DiscussionSettings.vue";
 import ParticipantEditor from "../components/ParticipantEditor.vue";
@@ -17,6 +18,7 @@ const props = defineProps({
 
 const route = useRoute();
 const router = useRouter();
+const { t } = useI18n();
 const topic = ref("");
 const rounds = ref(2);
 const discussionStyle = ref(route.query.style || "meeting");
@@ -141,12 +143,12 @@ function addSseFrame(frame) {
 
 async function getErrorMessage(response) {
   const responseText = await response.text();
-  if (!responseText) return `Request failed: ${response.status}`;
+  if (!responseText) return `${t("common.requestFailed")}: ${response.status}`;
   try {
     const data = JSON.parse(responseText);
     if (typeof data.detail === "string") return data.detail;
     if (Array.isArray(data.detail)) return data.detail.map((item) => item.msg || JSON.stringify(item)).join("; ");
-    return data.message || `Request failed: ${response.status}`;
+    return data.message || `${t("common.requestFailed")}: ${response.status}`;
   } catch {
     return responseText;
   }
@@ -162,20 +164,24 @@ async function startDiscussion() {
   const roundCount = Number(rounds.value);
 
   if (!cleanTopic) {
-    errorMessage.value = "Please enter a discussion topic.\n请输入讨论主题。";
+    errorMessage.value = t("discussion.enterTopic");
     return;
   }
   if (!Number.isInteger(roundCount) || roundCount < 1 || roundCount > 10) {
-    errorMessage.value = "Rounds must be an integer between 1 and 10.\n讨论轮数必须是1到10之间的整数。";
+    errorMessage.value = t("discussion.roundsInvalid");
     return;
   }
-  const missingModelMessage = buildMissingModelMessage(participants.value);
+  const missingModelMessage = buildMissingModelMessage(participants.value, {
+    assignModelToEverySeat: t("discussion.assignModelToEverySeat"),
+    seatMissingModel: t("discussion.seatMissingModel"),
+    moderatorSeatMissingModel: t("discussion.moderatorSeatMissingModel"),
+  });
   if (missingModelMessage) {
     errorMessage.value = missingModelMessage;
     return;
   }
   if (selectedParticipants.value.length === 0) {
-    errorMessage.value = "Please add at least one AI participant.\n请至少添加一个AI参与者。";
+    errorMessage.value = t("discussion.addParticipant");
     return;
   }
 
@@ -193,7 +199,7 @@ async function startDiscussion() {
       }),
     });
     if (!response.ok) throw new Error(await getErrorMessage(response));
-    if (!response.body) throw new Error("Streaming is not supported by this browser.");
+    if (!response.body) throw new Error(t("chat.streamingUnsupported"));
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder("utf-8");
@@ -209,7 +215,7 @@ async function startDiscussion() {
     buffer += decoder.decode();
     if (buffer.trim()) addSseFrame(buffer);
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "Failed to run the discussion.";
+    errorMessage.value = error instanceof Error ? error.message : t("discussion.startFailed");
   } finally {
     isRunning.value = false;
   }
@@ -219,25 +225,25 @@ async function startDiscussion() {
 <template>
   <main class="page">
     <section class="panel">
-      <nav class="breadcrumb">Home / Discussion<br />首页 / 结构化讨论</nav>
+      <nav class="breadcrumb">{{ t("discussion.breadcrumb") }}</nav>
       <header class="page-header">
-        <button type="button" class="back-button" :disabled="isRunning" @click="router.push('/')">← Home / 返回首页</button>
+        <button type="button" class="back-button" :disabled="isRunning" @click="router.push('/')">{{ t("discussion.backHome") }}</button>
         <div>
-          <h1>Structured Discussion<br /><span>结构化讨论</span></h1>
-          <p>Configure a guided multi-AI discussion.<br />配置一场有流程的多AI讨论。</p>
+          <h1>{{ t("discussion.title") }}</h1>
+          <p>{{ t("discussion.subtitle") }}</p>
         </div>
       </header>
 
       <div class="topic-field">
-        <label for="topic">Topic<br /><span>讨论主题</span></label>
-        <textarea id="topic" v-model="topic" placeholder="Enter a discussion topic...&#10;请输入讨论主题……" :disabled="isRunning" />
+        <label for="topic">{{ t("discussion.topic") }}</label>
+        <textarea id="topic" v-model="topic" :placeholder="t('discussion.topicPlaceholder')" :disabled="isRunning" />
       </div>
 
       <DiscussionSettings v-model:rounds="rounds" v-model:discussion-style="discussionStyle" v-model:response-style="responseStyle" :disabled="isRunning" />
       <ParticipantEditor v-model:participants="participants" :models="models" :disabled="isRunning" :loading="loadingModels" />
 
       <button class="start-button" :disabled="isRunning || loadingModels" @click="startDiscussion">
-        {{ isRunning ? "Discussion in progress... / 讨论进行中……" : "Start Discussion / 开始讨论" }}
+        {{ isRunning ? t("discussion.inProgress") : t("discussion.start") }}
       </button>
       <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
     </section>

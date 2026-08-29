@@ -40,6 +40,12 @@ WEREWOLF_PHASES = [
         available_actions=["save", "poison", "skip"],
     ),
     PhaseDefinition(
+        phase_id="guard_action",
+        name="Guard Action",
+        phase_group="night",
+        available_actions=["protect", "skip"],
+    ),
+    PhaseDefinition(
         phase_id="announce_death",
         name="Announce Death",
         phase_group="day",

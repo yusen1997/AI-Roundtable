@@ -156,6 +156,7 @@ class WerewolfTurnController:
             ("werewolf", "wolf_action", ["kill"]),
             ("seer", "seer_action", ["inspect"]),
             ("witch", "witch_action", ["save", "poison", "skip"]),
+            ("guard", "guard_action", ["protect", "skip"]),
         ):
             self.engine.phase_manager.set_phase(phase_id)
             self.engine._set_phase(phase_id)

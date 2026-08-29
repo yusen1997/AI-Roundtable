@@ -8,9 +8,13 @@ TECHNICAL_EVENT_TYPES = {
     "AI_GENERATING",
     "AI_GENERATION_FAILED",
     "AI_GENERATION_COMPLETED",
+    "AI_GENERATION_SKIPPED",
     "AI_ERROR",
     "HUMAN_TURN_WAITING",
     "TEMPORARY_SPEAKING_QUEUE_FAILED",
+    "TEMPORARY_SPEAKING_QUEUE_SKIPPED",
+    "TEMPORARY_SPEAKING_QUEUE_STOPPED",
+    "VOTE_SKIPPED",
 }
 
 PRIVATE_EVENT_TYPES = {
@@ -42,7 +46,11 @@ class WerewolfMemory(BaseModel):
     def remember_public_event(self, event: SimulationEvent) -> None:
         if event.event_type == "ROLE_ASSIGNED":
             return
-        if event.event_type in TECHNICAL_EVENT_TYPES or event.event_type in PRIVATE_EVENT_TYPES:
+        if (
+            event.event_type in TECHNICAL_EVENT_TYPES
+            or event.event_type in PRIVATE_EVENT_TYPES
+            or event.payload.get("technical_only")
+        ):
             return
         self.public_events.append(event.model_dump(mode="json"))
 

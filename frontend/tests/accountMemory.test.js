@@ -11,15 +11,15 @@ const accountPage = readFileSync(
 );
 
 test("account page exposes manual agent memory management", () => {
-  assert.match(accountPage, /Memory Management \/ 记忆管理/);
-  assert.match(accountPage, /Save Memory \/ 保存记忆/);
+  assert.match(accountPage, /t\("account\.memoryManagement"\)/);
+  assert.match(accountPage, /t\("account\.saveMemory"\)/);
   assert.match(accountPage, /apiRequest\("\/api\/memory"/);
   assert.match(accountPage, /apiRequest\(`\/api\/memory\/\$\{memory\.id\}`/);
 });
 
 test("memory form supports global and agent-scoped memory types", () => {
-  assert.match(accountPage, /All Agents \/ 全部 AI/);
-  assert.match(accountPage, /Preference \/ 偏好/);
-  assert.match(accountPage, /Instruction \/ 指令/);
-  assert.match(accountPage, /Fact \/ 事实/);
+  assert.match(accountPage, /t\("account\.allAgents"\)/);
+  assert.match(accountPage, /t\("account\.preference"\)/);
+  assert.match(accountPage, /t\("account\.instruction"\)/);
+  assert.match(accountPage, /t\("account\.fact"\)/);
 });

@@ -48,6 +48,12 @@ class HeuristicWerewolfAgent(WerewolfAgent):
                 target=target,
                 metadata={"fallback_used": True},
             )
+        if "protect" in input.available_actions:
+            return WerewolfAgentAction(
+                action="protect",
+                target=input.seat_number,
+                metadata={"fallback_used": True},
+            )
         if "save" in input.available_actions:
             return WerewolfAgentAction(action="skip")
         return WerewolfAgentAction(action="skip")
@@ -138,6 +144,7 @@ class WerewolfSimulationRunner:
             ("wolf_action", "werewolf"),
             ("seer_action", "seer"),
             ("witch_action", "witch"),
+            ("guard_action", "guard"),
         ):
             self.engine.phase_manager.set_phase(phase_id)
             self.engine._set_phase(phase_id)

@@ -1,5 +1,6 @@
 <script setup>
 import { ref } from "vue";
+import { useI18n } from "vue-i18n";
 import { apiFetch } from "../utils/api.js";
 import SessionHistory from "./SessionHistory.vue";
 
@@ -10,6 +11,7 @@ const props = defineProps({
   models: { type: Array, default: () => [] },
 });
 const emit = defineEmits(["message-added"]);
+const { t } = useI18n();
 
 const message = ref("");
 const isSending = ref(false);
@@ -43,7 +45,7 @@ async function sendMessage() {
 
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(text || `Request failed: ${response.status}`);
+      throw new Error(text || `${t("common.requestFailed")}: ${response.status}`);
     }
 
     const data = await response.json();
@@ -51,7 +53,7 @@ async function sendMessage() {
   } catch (error) {
     errorMessage.value = error instanceof Error
       ? error.message
-      : "Failed to continue the discussion.\n继续讨论失败。";
+      : t("chat.failedContinue");
   } finally {
     isSending.value = false;
   }
@@ -61,26 +63,26 @@ async function sendMessage() {
 <template>
   <section class="chat-window">
     <div class="chat-heading">
-      <div><span>CONTINUE SESSION</span><h3>Continue Discussion<br /><small>继续讨论</small></h3></div>
-      <span class="ai-note">First AI participant replies<br />由首位AI参与者回复</span>
+      <div><span>{{ t("chat.continueSession") }}</span><h3>{{ t("chat.continueDiscussion") }}</h3></div>
+      <span class="ai-note">{{ t("chat.firstAiReplies") }}</span>
     </div>
 
     <SessionHistory :session="session" :messages="messages" :models="models" />
 
     <form class="composer" @submit.prevent="sendMessage">
-      <label for="continue-message">Your message / 你的消息</label>
+      <label for="continue-message">{{ t("chat.yourMessage") }}</label>
       <textarea
         id="continue-message"
         v-model="message"
-        placeholder="Continue the discussion...&#10;继续讨论..."
+        :placeholder="t('chat.continuePlaceholder')"
         :disabled="isSending"
         @keydown.ctrl.enter="sendMessage"
         @keydown.meta.enter="sendMessage"
       />
       <div class="composer-footer">
-        <span>Ctrl/⌘ + Enter to send<br />按Ctrl/⌘ + Enter发送</span>
+        <span>{{ t("chat.sendHint") }}</span>
         <button type="submit" :disabled="isSending || !message.trim()">
-          {{ isSending ? "Sending... / 发送中……" : "Send / 发送" }}
+          {{ isSending ? t("common.sending") : t("common.send") }}
         </button>
       </div>
     </form>
